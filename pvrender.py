@@ -90,6 +90,11 @@ After loading, the readers feeding the rendered layout/view are checked:
                                    use --fit-margin 10 to 20.
     --fit-margin PCT              Margin on each side for --fit-camera, in percent of the
                                    view size, 0 <= PCT < 50 (default: 5).
+    --font-scale F                 Multiply every font size in the rendered views by F > 0:
+                                   colorbar titles and labels, chart titles, axis titles and
+                                   labels, legends, text annotations, axes grids (default: the
+                                   sizes in the state). Proportional font scaling of saved
+                                   outputs still applies on top (see --no-font-scaling).
     --palette NAME                 Background palette (default: gray).
                                    Aliases: white, black, gray, darkgray, neutralgray,
                                    lightgray, gradient.
@@ -1930,6 +1935,45 @@ def restore_cameras(saved):
 
 
 # ----------------------------------------------------------------
+# Fonts (--font-scale)
+# ----------------------------------------------------------------
+
+def scale_font_size(size, factor):
+    """size * factor, rounded half up, at least 1."""
+    return max(1, int(math.floor(size * factor + 0.5)))
+
+
+def apply_font_scale(views, factor):
+    """Multiply every *FontSize property by factor: on each view, its representations
+    (colorbars included) and the proxies they hold (axes grids, polar axes, ...). Each
+    proxy is scaled once. Reads view.Representations, so nothing is created."""
+    from paraview import servermanager
+    proxies = {}
+
+    def add(proxy):
+        if proxy is not None:
+            proxies.setdefault(proxy.GetGlobalIDAsString(), proxy)
+
+    for view in views:
+        add(view)
+        for rep in view.Representations:
+            add(rep)
+    for proxy in list(proxies.values()):
+        for name in proxy.ListProperties():
+            prop = proxy.GetProperty(name)
+            if (isinstance(prop, servermanager.ProxyProperty)
+                    and not isinstance(prop, servermanager.InputProperty)):
+                for sub in prop:
+                    add(sub)
+    for proxy in proxies.values():
+        for name in proxy.ListProperties():
+            if name.endswith('FontSize'):
+                value = proxy.GetPropertyValue(name)
+                if isinstance(value, (int, float)):
+                    setattr(proxy, name, scale_font_size(value, factor))
+
+
+# ----------------------------------------------------------------
 # Screenshot time
 # ----------------------------------------------------------------
 
@@ -2033,6 +2077,11 @@ def parse_args(argv=None):
         help="Margin for --fit-camera on each side, in percent of the view size \
             (0 <= PCT < 50). Default: 5",
         metavar='PCT', type=float, default=5.0)
+    g_layout.add_argument('--font-scale',
+        help="Multiply every font size in the rendered views (colorbars, chart titles, \
+            axis labels, legends, text annotations, axes grids) by F > 0. Default: sizes \
+            from the state",
+        metavar='F', type=float, default=None)
     g_layout.add_argument('--palette',
         help="Color palette for rendering. Aliases: white, black, gray/grey (WarmGray), gradient. \
             Default: WarmGrayBackground",
@@ -2209,6 +2258,8 @@ def parse_args(argv=None):
         parser.error("--image-resolution accepts 1 or 2 integers")
     if args.interp_interval is not None and args.interp_interval < 0:
         parser.error("--interp-interval must be >= 0")
+    if args.font_scale is not None and not 0 < args.font_scale < math.inf:
+        parser.error(f"--font-scale must be a finite number > 0, got {args.font_scale:g}")
     if not 0 <= args.fit_margin < 50:
         parser.error(f"--fit-margin must be >= 0 and < 50, got {args.fit_margin:g}")
     if args.datadir and args.filenames:
@@ -2305,6 +2356,9 @@ def main(argv=None):
         if extra:
             warn('these sources still add their own time steps to the animation '
                  '(set "Ignore Time" on them in ParaView): ' + ', '.join(extra))
+
+    if args.font_scale is not None:
+        apply_font_scale(rendered_views, args.font_scale)
 
     if len(args.size) == 1:
         current_w, current_h = layout.GetSize()

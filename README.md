@@ -116,6 +116,11 @@ pvpython pvrender.py scene.pvsm -d /data/run_005/ --fit-camera out --save-image
 pvpython pvrender.py scene.pvsm -d /data/run_005/ --fit-camera fit --fit-margin 10 --save-image
 ```
 
+**Make all text (colorbar, chart titles and labels, annotations) 1.5 times larger:**
+```bash
+pvpython pvrender.py scene.pvsm --font-scale 1.5 --save-image
+```
+
 **Save a screenshot with custom file name and with a white background:**
 ```bash
 pvpython pvrender.py scene.pvsm -o results/mises_stress --save-image --palette white
@@ -240,6 +245,7 @@ After loading, pvrender checks the readers that feed the rendered layout or view
 | `--size N` / `--size W H` | Layout size in pixels. One value sets the longest side and preserves aspect ratio; two values set exact size. Default: `1920` |
 | `--fit-camera fit\|out` | Fit the camera of each rendered 3D view to the visible data, using the data bounds over the frame window (computed once, so the camera does not move between frames). The view direction and view up are kept. `fit`: center on the data and move in or out until it just fits. `out`: only move out (or widen a parallel projection) when the data does not fit; otherwise the state's camera is kept exactly. Chart and spreadsheet views are not changed. Warns when a representation has a non-identity Translation/Scale/Orientation (the fit uses the untransformed data bounds) and when a view shows nothing (its camera is left unchanged). Only the data bounds are fitted, not annotations (colorbar, axes grid labels, text): when the state shows a colorbar or an axes grid, use `--fit-margin 10` to `20` so they do not overlap the data or get clipped. Default: not set (camera as in the state) |
 | `--fit-margin PCT` | Margin on each side for `--fit-camera`, in percent of the view size (`0 <= PCT < 50`). Default: `5` |
+| `--font-scale F` | Multiply every font size in the rendered views by `F > 0`: colorbar titles and labels, chart titles, axis titles and labels, legends, text annotations and axes grids. Sizes are rounded half up, minimum 1. Positions stay as in the state, so a large factor can make text overlap. Proportional font scaling of saved outputs still applies on top (see `--no-font-scaling`). Default: the sizes in the state |
 | `--palette NAME` | Background color palette. Default: `warmgray` |
 | `--time T` | Timestep to render. Default: last timestep |
 

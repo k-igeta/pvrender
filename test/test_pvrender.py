@@ -2012,3 +2012,70 @@ class TestChartsDrawSavedSeries:
         assert r.returncode == 0, r.stderr
         assert rep["plots"][0]["type"] == "XYChartView"
         assert rep["plots"][0]["n_plotted"] >= 1
+
+
+# ----------------------------------------------------------------
+# --font-scale
+# ----------------------------------------------------------------
+
+class TestFontScale:
+
+    @pytest.mark.parametrize("size, factor, expected", [
+        (16, 2.0, 32),
+        (16, 0.5, 8),
+        (14, 1.25, 18),    # 17.5 rounds half up
+        (12, 1.125, 14),   # 13.5 rounds half up
+        (18, 1.0, 18),
+        (3, 0.1, 1),       # never below 1
+    ])
+    def test_scale_font_size(self, size, factor, expected):
+        assert pvrender.scale_font_size(size, factor) == expected
+
+    def test_default_is_none(self):
+        assert pvrender.parse_args(["x.pvsm"]).font_scale is None
+
+    def test_parses_float(self):
+        assert pvrender.parse_args(["x.pvsm", "--font-scale", "1.5"]).font_scale == 1.5
+
+    @pytest.mark.parametrize("value", ["0", "-1", "inf", "nan"])
+    def test_non_positive_parse_error(self, value):
+        with pytest.raises(SystemExit):
+            pvrender.parse_args(["x.pvsm", "--font-scale", value])
+
+
+@pytestmark_pvbatch
+@pytest.mark.integration
+class TestFontScaleIntegration:
+
+    # One font size from each kind of proxy in the test state (key: view/proxy.property)
+    EXPECTED_KEYS = [
+        "RenderView/ScalarBarWidgetRepresentation.TitleFontSize",
+        "RenderView/ScalarBarWidgetRepresentation.LabelFontSize",
+        "RenderView/TextSourceRepresentation.FontSize",
+        "RenderView/GridAxes3DActor.XTitleFontSize",
+        "RenderView/GridAxesRepresentation.XLabelFontSize",
+        "XYChartView/XYChartView.ChartTitleFontSize",
+        "XYChartView/XYChartView.LeftAxisLabelFontSize",
+        "XYChartView/XYChartView.LegendFontSize",
+    ]
+
+    def test_font_scale_doubles_every_font_size(self, outdir):
+        r, base = _inspect("--si", "--time", "1", "--size", "320",
+                           outname=os.path.join(outdir, "base"))
+        assert r.returncode == 0, r.stderr
+        r, big = _inspect("--si", "--time", "1", "--size", "320", "--font-scale", "2",
+                          outname=os.path.join(outdir, "big"))
+        assert r.returncode == 0, r.stderr
+        for key in self.EXPECTED_KEYS:
+            assert key in base["fonts"], sorted(base["fonts"])
+        assert base["fonts"].keys() == big["fonts"].keys()
+        for key, sizes in base["fonts"].items():
+            assert big["fonts"][key] == [2 * s for s in sizes], key
+        assert os.path.isfile(os.path.join(outdir, "big.png"))
+
+    def test_font_scale_creates_no_representations(self, outdir):
+        r, rep = _inspect("--si", "--time", "1", "--size", "320", "--font-scale", "2",
+                          outname=os.path.join(outdir, "out"))
+        assert r.returncode == 0, r.stderr
+        assert (rep["cameras"][0]["visible_sources"]
+                == TestNoStrayRepresentations.STATE_VISIBLE)

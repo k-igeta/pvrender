@@ -7,7 +7,7 @@ Run under pvbatch:
 
 Runs pvrender.main() with the given arguments, then writes a JSON report of
 the resulting ParaView state (time, layout size, colorbars, plots, cameras,
-temporal interpolators) to REPORT_JSON. The report is only written when
+temporal interpolators, font sizes) to REPORT_JSON. The report is only written when
 main() returns normally.
 """
 
@@ -117,6 +117,37 @@ def _camera_report(views):
     return out
 
 
+_FONT_SUBPROXIES = ("AxesGrid", "LegendGrid", "PolarGrid", "DataAxesGrid", "PolarAxes")
+
+
+def _font_report(views):
+    """{"<view XML name>/<proxy XML name>.<property>": [sizes...]} for every *FontSize
+    property of each view, its representations (colorbars included) and their named
+    grid/axes sub-proxies. Read from view.Representations, so nothing is created."""
+    out = {}
+
+    def add(view, proxy):
+        for name in proxy.ListProperties():
+            if name.endswith("FontSize"):
+                key = f"{view.GetXMLName()}/{proxy.GetXMLName()}.{name}"
+                out.setdefault(key, []).append(int(proxy.GetPropertyValue(name)))
+
+    def add_with_subproxies(view, proxy):
+        add(view, proxy)
+        props = proxy.ListProperties()
+        for name in _FONT_SUBPROXIES:
+            if name in props:
+                sub = proxy.GetPropertyValue(name)
+                if sub is not None:
+                    add(view, sub)
+
+    for view in views:
+        add_with_subproxies(view, view)
+        for rep in view.Representations:
+            add_with_subproxies(view, rep)
+    return out
+
+
 def main():
     report_path, pv_args = sys.argv[1], sys.argv[2:]
     pvrender.main(pv_args)
@@ -137,6 +168,7 @@ def main():
         "colorbars": _colorbar_report(views),
         "plots": _plot_report(views),
         "cameras": _camera_report(views),
+        "fonts": _font_report(views),
         "interpolators": interpolators,
     }
     with open(report_path, "w", encoding="utf-8") as f:

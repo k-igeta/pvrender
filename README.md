@@ -262,6 +262,8 @@ After loading, pvrender checks the readers that feed the rendered layout or view
 
 The `--cb-data-range-*` options use the range of what the colorbar shows: for a vector array, the component selected in the state, or the magnitude.
 
+Arrays with the same name can have several colorbars. An array shown with a separate color map has a colorbar of its own. Point and cell arrays with the same name are two colorbars, but share one color map, which has only one range: if both get a per-frame range, the first colorbar's is used (with a warning).
+
 | Option | Description |
 |---|---|
 | `--list-colorbars` | Print the index, array name, and current range of each colorbar, then continue |

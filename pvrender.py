@@ -722,7 +722,8 @@ def apply_sym(lo, hi):
 
 def enumerate_colorbars(views):
     """
-    Return a list of colorbars (unique LUTs) visible across the given views.
+    Return a list of colorbars visible across the given views: one per array (name and
+    association) and LUT, so an array with a separate color map has a colorbar of its own.
 
     Ordered by view position in the layout, then by representation stacking
     order within each view. Each entry is a dict with keys:
@@ -747,7 +748,7 @@ def enumerate_colorbars(views):
                 continue
             if not visible or lut is None or not color_array or not color_array[1]:
                 continue
-            key = (color_array[1], color_array[0])
+            key = (color_array[1], color_array[0], lut.GetGlobalIDAsString())
             if key in seen:
                 continue
             seen.add(key)
@@ -841,7 +842,8 @@ def _shown_component(lut, n_components, rep, field_assoc):
 
 def _get_data_range_at_time(cb, views, t):
     """Return (min, max) of what cb shows of its array (a component or the magnitude) at
-    time t across all visible representations, or None if no range could be found."""
+    time t across all visible representations colored by that array through cb's LUT, or
+    None if no range could be found."""
     GetAnimationScene().TimeKeeper.Time = t
     lo, hi = float('inf'), float('-inf')
     array_name = cb['array_name']
@@ -858,9 +860,11 @@ def _get_data_range_at_time(cb, views, t):
                 if not rep.Visibility:
                     continue
                 color_array = rep.ColorArrayName
+                lut = rep.LookupTable
             except AttributeError:
                 continue
-            if not color_array or color_array[1] != array_name:
+            if (not color_array or color_array[1] != array_name
+                    or color_array[0] != field_assoc or lut != cb['lut']):
                 continue
             try:
                 source.UpdatePipeline(t)
@@ -1149,13 +1153,20 @@ def apply_static_colorbar_limits(args, colorbars, views):
             _warn_unless_common_range(group, requested, per_frame, colorbars)
 
 
+def _lut_name(lut):
+    """The name lut is registered under (a separate color map has a name of its own)."""
+    from paraview import servermanager
+    return servermanager.ProxyManager().GetProxyName('lookup_tables', lut)
+
+
 def precompute_dynamic_colorbar_ranges(args, colorbars, views, animation_scene, frame_times,
                                        at_time=None):
     """
     Pre-compute per-frame LUT ranges for --cb-data-range-clamp and --cb-data-range-grow.
 
     Returns None if no dynamic colorbars are requested; otherwise a dict:
-        { array_name: [[t, lo, hi], ...] }   (one entry per frame, sorted by t)
+        { LUT registration name: [[t, lo, hi], ...] }   (one entry per frame, sorted by t)
+    Point and cell arrays with the same name use one LUT; the first colorbar's ranges win.
 
     at_time (a screenshot time outside frame_times): clamp uses only at_time, grow the
     frames before at_time and at_time, so the last entry is the range at at_time.
@@ -1168,7 +1179,8 @@ def precompute_dynamic_colorbar_ranges(args, colorbars, views, animation_scene, 
         return None
 
     saved_time = animation_scene.TimeKeeper.Time
-    ranges  = {}   # {array_name: [[t, lo, hi], ...]}
+    ranges  = {}   # {LUT registration name: [[t, lo, hi], ...]}
+    owners  = {}   # {LUT registration name: n of the colorbar its ranges are from}
     skipped = {}   # {n: number of frames without a range}
 
     for n in dynamic:
@@ -1176,6 +1188,11 @@ def precompute_dynamic_colorbar_ranges(args, colorbars, views, animation_scene, 
 
     for n in sorted(dynamic):
         cb = colorbars[n - 1]
+        lut_name = _lut_name(cb['lut'])
+        if lut_name in owners:
+            warn(f"colorbar {n} uses the color map of colorbar {owners[lut_name]}, which has only "
+                 f"one range; the per-frame range of colorbar {n} is ignored")
+            continue
         entries = []
         for t in _frames_up_to(frame_times, at_time, n in grow):
             r = _get_data_range_at_time(cb, views, t)
@@ -1188,12 +1205,13 @@ def precompute_dynamic_colorbar_ranges(args, colorbars, views, animation_scene, 
         if n in sym:
             entries = [[t, *apply_sym(lo, hi)] for t, lo, hi in entries]
         if entries:
-            ranges.setdefault(cb['array_name'], []).extend(entries)
+            ranges[lut_name] = entries
+            owners[lut_name] = n
 
     animation_scene.TimeKeeper.Time = saved_time
     for n in sorted(skipped):
         arr = colorbars[n - 1]['array_name']
-        if arr not in ranges:
+        if n not in owners.values():
             warn(f"colorbar {n}: no data range found for '{arr}'; range left as in state")
         else:
             warn(f"colorbar {n}: no data range found for '{arr}' in {skipped[n]} frame(s); "
@@ -1226,17 +1244,19 @@ def apply_dynamic_ranges_at_time(dynamic, t):
     """
     Apply the precomputed per-frame ranges at time t (nearest-time entry).
 
-    dynamic = {'colorbars': {array_name: [[t, lo, hi], ...]},
+    dynamic = {'colorbars': {LUT registration name: [[t, lo, hi], ...]},
                'plots': [{'view': registration name, 'axis': 'Left', 'log': bool,
                           'entries': [[t, lo, hi], ...]}, ...]}
 
     The source of this function is also embedded in the animation cue script
     (build_dynamic_cue), so it must be self-contained: no module-level names.
     """
-    from paraview.simple import FindView, GetColorTransferFunction
-    for array_name, entries in dynamic.get('colorbars', {}).items():
+    from paraview import servermanager
+    from paraview.simple import FindView
+    for lut_name, entries in dynamic.get('colorbars', {}).items():
         best = min(entries, key=lambda e: abs(e[0] - t))
-        GetColorTransferFunction(array_name).RescaleTransferFunction(best[1], best[2])
+        lut = servermanager.ProxyManager().GetProxy('lookup_tables', lut_name)
+        lut.RescaleTransferFunction(best[1], best[2])
     for plot in dynamic.get('plots', []):
         view = FindView(plot['view'])
         if view is None:

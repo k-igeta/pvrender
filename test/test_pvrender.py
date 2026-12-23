@@ -133,7 +133,7 @@ def fixtures():
                  "blocks_chart_state.pvsm",
                  "component_state.pvsm", "scalar_component_state.pvsm",
                  "missing_component_state.pvsm", "missing_component_direct_state.pvsm",
-                 "magnitude_state.pvsm",
+                 "magnitude_state.pvsm", "same_name_state.pvsm",
                  "shared_colorbar_state.pvsm",
                  os.path.join("data_big", "radial_wave.pvd"),
                  os.path.join("data_small", "radial_wave.pvd")):
@@ -1370,6 +1370,55 @@ class TestColorbarComponentRange:
     def test_without_the_selected_component(self, outdir, fixtures, state, expected):
         got = self._range(outdir, fixtures, state, "--si", "--cb-data-range-all", "1")
         assert got == pytest.approx(expected)
+
+
+@pytestmark_pvbatch
+@pytest.mark.integration
+class TestColorbarsOfSameName:
+    """same_name_state.pvsm: three colorbars of arrays named V, each with its own data.
+
+        t    1: points, magnitude    2: points, Z, separate color map    3: cells
+        0    [ 5, 10]                [-2, 1]                             [7, 7]
+        1    [10, 20]                [-1, 3]                             [7, 7]
+        2    [15, 30]                [-5, 2]                             [7, 7]
+
+    Colorbars 1 and 3 use one color map. The source of 3 also has point data V = 1000."""
+
+    def _ranges(self, outdir, fixtures, *flags):
+        r, rep = _inspect("--size", "320", *flags, outname=os.path.join(outdir, "o"),
+                          state=os.path.join(fixtures, "same_name_state.pvsm"), datadir=None)
+        assert r.returncode == 0, r.stderr
+        assert len(rep["colorbars"]) == 3
+        return [cb["range"] for cb in rep["colorbars"]], r.stderr
+
+    @pytest.mark.parametrize("mode, first, second", [
+        ("all", [5, 30], [-5, 3]),
+        ("clamp", [10, 20], [-1, 3]),
+        ("grow", [5, 20], [-2, 3]),
+    ])
+    def test_separate_color_map(self, outdir, fixtures, mode, first, second):
+        got, err = self._ranges(outdir, fixtures, "--si", "--time", "1",
+                                f"--cb-data-range-{mode}", "1", "2")
+        assert got[0] == pytest.approx(first)
+        assert got[1] == pytest.approx(second)
+        assert "warning:" not in err
+
+    def test_separate_color_map_in_animation(self, outdir, fixtures):
+        # the ranges left by the last frame, t = 2
+        got, _ = self._ranges(outdir, fixtures, "--sa", "--animation-format", "png",
+                              "--cb-data-range-clamp", "1", "2")
+        assert got[0] == pytest.approx([15, 30])
+        assert got[1] == pytest.approx([-5, 2])
+
+    def test_cell_data(self, outdir, fixtures):
+        got, _ = self._ranges(outdir, fixtures, "--cb-data-range-all", "3")
+        assert got[2] == pytest.approx([7, 7], abs=0.01)  # ParaView widens a constant range
+
+    def test_per_frame_ranges_on_one_color_map(self, outdir, fixtures):
+        got, err = self._ranges(outdir, fixtures, "--si", "--time", "1",
+                                "--cb-data-range-clamp", "1", "3")
+        assert got[0] == pytest.approx([10, 20])
+        assert "colorbar 3 uses the color map of colorbar 1" in err
 
 
 @pytestmark_pvbatch

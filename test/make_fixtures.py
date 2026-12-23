@@ -48,6 +48,9 @@ OUT_DIR is deleted and recreated. Everything is generated with paraview.simple
                        table still selecting component 2; the second with
                        InterpolateScalarsBeforeMapping off
   magnitude_state.pvsm  vector3 colored by the magnitude of V
+  same_name_state.pvsm  three render views, each with a source colored by an array V:
+                       point data by the magnitude; vector3 by Z, with a separate color map;
+                       cell data (constant 7) of a source that also has point data V
   shared_colorbar_state.pvsm  three render views side by side, three colorbars: PVD
                        (test/data) colored by z-Displacement [m]; a Calculator's point
                        array W = 3 z + 1; a Calculator's cell array named like the first
@@ -381,6 +384,41 @@ def make_component_states(out_dir):
         SaveState(os.path.join(out_dir, name))
 
 
+def make_same_name_state(out_dir):
+    """Three render views with one colorbar each, all of arrays named V. Views 1 and 3 use the
+    color map of the name V, view 2 a separate one. The source of view 3 also has point data
+    V = 1000, which is not shown."""
+    data = os.path.join(out_dir, "data_components")
+    first = make_component_series(data, "first", [
+        [(3 * k, 4 * k, 0), (6 * k, 8 * k, 0)] for k in (1, 2, 3)])
+    layout = CreateLayout("Layout #1")
+    layout.SplitHorizontal(0, 1 / 3)
+    layout.SplitHorizontal(2, 0.5)
+    layout.SetSize(1200, 400)
+
+    readers = [PVDReader(registrationName=os.path.basename(path), FileName=path)
+               for path in (first, os.path.join(data, "vector3.pvd"))]
+    points = Calculator(registrationName="CalculatorPoints", Input=readers[0])
+    points.ResultArrayName = "V"
+    points.Function = "1000"
+    cells = Calculator(registrationName="CalculatorCells", Input=points)
+    cells.AttributeType = "Cell Data"
+    cells.ResultArrayName = "V"
+    cells.Function = "7"
+
+    for hint, source, color, separate in ((1, readers[0], ("POINTS", "V"), False),
+                                          (5, readers[1], ("POINTS", "V", "Z"), True),
+                                          (6, cells, ("CELLS", "V"), False)):
+        view = CreateView("RenderView")
+        AssignViewToLayout(view=view, layout=layout, hint=hint)
+        rep = Show(source, view)
+        ColorBy(rep, color, separate)
+        rep.SetScalarBarVisibility(view, True)
+        view.ResetCamera(False)
+    GetAnimationScene().UpdateAnimationUsingDataTimeSteps()
+    SaveState(os.path.join(out_dir, "same_name_state.pvsm"))
+
+
 def make_shared_colorbar_state(out_dir):
     """Three render views with one colorbar each, in this order: point data ARRAY, point
     data 'W', and cell data named ARRAY (which shares the lookup table of the first)."""
@@ -437,6 +475,8 @@ def main():
     ResetSession()
     make_blocks_chart_state(out_dir)
     make_component_states(out_dir)
+    ResetSession()
+    make_same_name_state(out_dir)
     ResetSession()
     make_shared_colorbar_state(out_dir)
 

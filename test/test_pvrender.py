@@ -134,6 +134,7 @@ def fixtures():
                  "component_state.pvsm", "scalar_component_state.pvsm",
                  "missing_component_state.pvsm", "missing_component_direct_state.pvsm",
                  "magnitude_state.pvsm",
+                 "shared_colorbar_state.pvsm",
                  os.path.join("data_big", "radial_wave.pvd"),
                  os.path.join("data_small", "radial_wave.pvd")):
         assert os.path.isfile(os.path.join(d, name)), r.stdout + r.stderr
@@ -325,6 +326,189 @@ def test_validate_cb_range_non_numeric_and_order(cb_range):
 def test_validate_cb_range_ok():
     args = pvrender.parse_args(["x.pvsm", "--cb-range", "1", "0", "5"])
     pvrender.validate_colorbar_args(args, 2)
+
+
+# ----------------------------------------------------------------
+# --cb-share: one common range for several colorbars
+# ----------------------------------------------------------------
+
+class _FakeLut:
+    """The part of a lookup table proxy that the static colorbar limits use. floor and ceil
+    clip the range, as ParaView does with the lower bound of a log-scale color map."""
+
+    def __init__(self, floor=-math.inf, ceil=math.inf):
+        self.floor, self.ceil = floor, ceil
+        self.RescaleTransferFunction(0.0, 1.0)
+
+    def RescaleTransferFunction(self, lo, hi):
+        self.RGBPoints = [max(lo, self.floor), 0, 0, 0, min(hi, self.ceil), 1, 1, 1]
+
+    @property
+    def range(self):
+        return (self.RGBPoints[0], self.RGBPoints[-4])
+
+
+def _apply_limits(monkeypatch, data, *flags, luts=None):
+    """Run apply_static_colorbar_limits on fake colorbars; data[i] is the data range of
+    colorbar i + 1 (None: not found). Returns the resulting range of each colorbar."""
+    luts = luts or [_FakeLut() for _ in data]
+    colorbars = [{"lut": lut, "array_name": f"a{i + 1}", "field_assoc": "POINTS", "data": r}
+                 for i, (lut, r) in enumerate(zip(luts, data))]
+    monkeypatch.setattr(pvrender, "_get_global_data_range", lambda cb, views: cb["data"])
+    args = pvrender.parse_args(["x.pvsm", *flags])
+    pvrender.validate_colorbar_args(args, len(colorbars))
+    pvrender.apply_static_colorbar_limits(args, colorbars, [])
+    return [lut.range for lut in luts]
+
+
+_EXAMPLE = [(-10.0, 10.0), (-25.0, 35.0)]
+
+
+def test_cb_share_parsed_as_groups():
+    args = pvrender.parse_args(["x.pvsm", "--cb-share", "1", "2", "--cb-share", "3", "4", "5"])
+    assert args.cb_share == [[1, 2], [3, 4, 5]]
+    assert pvrender.parse_args(["x.pvsm"]).cb_share is None
+
+
+def test_cb_share_issue_example(monkeypatch, capsys):
+    flags = ["--cb-data-range-all", "1", "2", "--cb-sym", "1", "2"]
+    assert _apply_limits(monkeypatch, _EXAMPLE, *flags) == [(-10, 10), (-35, 35)]
+    assert _apply_limits(monkeypatch, _EXAMPLE, *flags, "--cb-share", "1", "2") == [
+        (-35, 35), (-35, 35)]
+    assert capsys.readouterr().err == ""
+
+
+def test_cb_share_groups_are_independent(monkeypatch, capsys):
+    data = [(0.0, 1.0), (2.0, 3.0), (-5.0, 0.0), (-1.0, 7.0), (4.0, 9.0)]
+    assert _apply_limits(monkeypatch, data, "--cb-data-range-all", "1", "2", "3", "4", "5",
+                         "--cb-share", "1", "2", "--cb-share", "4", "3") == [
+        (0, 3), (0, 3), (-5, 7), (-5, 7), (4, 9)]
+    assert capsys.readouterr().err == ""
+
+
+def test_cb_share_member_without_data_takes_group_range_and_warns(monkeypatch, capsys):
+    assert _apply_limits(monkeypatch, [(-2.0, 3.0), None], "--cb-data-range-all", "1", "2",
+                         "--cb-share", "1", "2") == [(-2, 3), (-2, 3)]
+    err = capsys.readouterr().err
+    assert "colorbar 2: no data range found for 'a2'" in err and "--cb-share" in err
+
+
+def test_cb_share_group_without_any_data_is_left(monkeypatch, capsys):
+    assert _apply_limits(monkeypatch, [None, None], "--cb-data-range-all", "1", "2",
+                         "--cb-share", "1", "2") == [(0, 1), (0, 1)]
+    assert capsys.readouterr().err.count("range left as in state") == 2
+
+
+@pytest.mark.parametrize("flags", [
+    ["--cb-data-range-all", "1", "2", "3"],
+    ["--cb-data-range-all", "2", "3", "1"],
+    ["--cb-data-range-all", "1", "3", "--cb-range", "2", "10", "11"],
+])
+def test_cb_share_wins_over_colorbar_with_same_color_map(monkeypatch, capsys, flags):
+    # colorbars 1 and 2 use one lookup table; only 1 is in the group with 3
+    one, other = _FakeLut(), _FakeLut()
+    assert _apply_limits(monkeypatch, [(-1.0, 1.0), (10.0, 11.0), (0.0, 4.0)],
+                         *flags, "--cb-share", "1", "3",
+                         luts=[one, one, other]) == [(-1, 4), (-1, 4), (-1, 4)]
+    assert ("warning: --cb-share 1 3: colorbar 2 uses a color map of the group, but its range "
+            "would be [10, 11] instead of [-1, 4]") in capsys.readouterr().err
+
+
+def test_cb_share_same_color_map_and_range_is_no_conflict(monkeypatch, capsys):
+    one, other = _FakeLut(), _FakeLut()
+    _apply_limits(monkeypatch, [(-1.0, 1.0), (-1.0, 4.0), (0.0, 4.0)],
+                  "--cb-data-range-all", "1", "2", "3", "--cb-share", "1", "3",
+                  luts=[one, one, other])
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("n_same", [1, 2])
+def test_cb_share_groups_with_same_color_maps_warn(monkeypatch, capsys, n_same):
+    # with two color maps in common, the groups end up with equal ranges, but one group
+    # does not have the range of its own data
+    a, b = _FakeLut(), _FakeLut()
+    luts = [a, b, a, b if n_same == 2 else _FakeLut()]
+    _apply_limits(monkeypatch, [*_EXAMPLE, (0.0, 2.0), (0.0, 1.0)],
+                  "--cb-data-range-all", "1", "2", "3", "4",
+                  "--cb-share", "1", "2", "--cb-share", "3", "4", luts=luts)
+    err = capsys.readouterr().err
+    assert "--cb-share 1 2: colorbar 3 uses a color map of the group" in err
+    assert "--cb-share 3 4: colorbar 1 uses a color map of the group" in err
+
+
+@pytest.mark.parametrize("clip", [{"floor": 0.1}, {"ceil": 30.0}])
+def test_cb_share_warns_when_range_is_not_common(monkeypatch, capsys, clip):
+    # e.g. a log-scale color map and data below zero
+    _apply_limits(monkeypatch, _EXAMPLE, "--cb-data-range-all", "1", "2",
+                  "--cb-share", "1", "2", luts=[_FakeLut(), _FakeLut(**clip)])
+    assert "warning: --cb-share 1 2: the colorbars did not get one common range" in (
+        capsys.readouterr().err)
+
+
+def test_cb_share_color_map_without_points(monkeypatch):
+    # a categorical color map can have no RGBPoints, so it has no range to compare
+    class NoPoints(_FakeLut):
+        def RescaleTransferFunction(self, lo, hi):
+            self.RGBPoints = []
+        range = None
+    assert _apply_limits(monkeypatch, _EXAMPLE, "--cb-data-range-all", "1", "2",
+                         "--cb-share", "1", "2", luts=[NoPoints(), _FakeLut()]) == [
+        None, (-25, 35)]
+
+
+@pytest.mark.parametrize("mode", ["--cb-data-range-clamp", "--cb-data-range-grow"])
+def test_cb_share_warns_when_per_frame_range_uses_color_map(monkeypatch, capsys, mode):
+    # colorbar 3 uses the lookup table of colorbar 1, and its per-frame ranges come later
+    one, two = _FakeLut(), _FakeLut()
+    flags = ["--cb-data-range-all", "1", "2", "--cb-share", "1", "2", mode, "3"]
+    data = [*_EXAMPLE, (0.0, 1.0)]
+    _apply_limits(monkeypatch, data, *flags, luts=[one, two, one])
+    err = capsys.readouterr().err
+    assert "--cb-share 1 2: colorbar 3 uses a color map of the group" in err
+    _apply_limits(monkeypatch, data, *flags)
+    assert capsys.readouterr().err == ""
+    # no data in the group: there is no common range to replace
+    _apply_limits(monkeypatch, [None, None, (0.0, 1.0)], *flags, luts=[one, two, one])
+    assert "--cb-share" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flags", [
+    ["--cb-data-range-all", "1", "2", "--cb-share", "1", "2"],
+    ["--cb-data-range-all", "1", "2", "--cb-share", "2", "1", "2"],
+    ["--cb-data-range-all", "1", "2", "3", "4", "--cb-share", "1", "2", "--cb-share", "3", "4"],
+    # --cb-sym for a whole group, and for a colorbar outside the groups
+    ["--cb-data-range-all", "1", "2", "3", "4", "--cb-share", "1", "2", "--cb-share", "3", "4",
+     "--cb-sym", "2", "1"],
+    ["--cb-data-range-all", "1", "2", "3", "--cb-share", "1", "2", "--cb-sym", "3"],
+])
+def test_validate_cb_share_ok(flags):
+    pvrender.validate_colorbar_args(pvrender.parse_args(["x.pvsm", *flags]), 4)
+
+
+@pytest.mark.parametrize("flags, message", [
+    (["--cb-data-range-all", "1", "--cb-share", "1"], "two different indices"),
+    (["--cb-data-range-all", "1", "--cb-share", "1", "1"], "two different indices"),
+    (["--cb-data-range-all", "1", "--cb-share", "1", "2"], "--cb-data-range-all"),
+    (["--cb-data-range-all", "1", "--cb-range", "2", "0", "1", "--cb-share", "1", "2"],
+     "--cb-data-range-all"),
+    (["--cb-data-range-all", "1", "--cb-data-range-clamp", "2", "--cb-share", "1", "2"],
+     "--cb-data-range-all"),
+    (["--cb-data-range-all", "1", "--cb-data-range-grow", "2", "--cb-share", "1", "2"],
+     "--cb-data-range-all"),
+    (["--cb-data-range-all", "1", "2", "3", "--cb-share", "1", "2", "--cb-share", "2", "3"],
+     "two --cb-share groups"),
+    (["--cb-data-range-all", "1", "2", "--cb-share", "1", "2", "--cb-share", "1", "2"],
+     "two --cb-share groups"),
+    (["--cb-data-range-all", "1", "5", "--cb-share", "1", "5"], "out of range"),
+    (["--cb-data-range-all", "1", "2", "--cb-share", "1", "2", "--cb-sym", "1"],
+     r"--cb-share \[1, 2\]: --cb-sym is missing for \[2\]"),
+    (["--cb-data-range-all", "1", "2", "3", "4", "--cb-share", "1", "2",
+      "--cb-share", "3", "4", "--cb-sym", "1", "2", "4"],
+     r"--cb-share \[3, 4\]: --cb-sym is missing for \[3\]"),
+])
+def test_validate_cb_share_errors(flags, message):
+    with pytest.raises(SystemExit, match=message):
+        pvrender.validate_colorbar_args(pvrender.parse_args(["x.pvsm", *flags]), 4)
 
 
 # ----------------------------------------------------------------
@@ -1186,6 +1370,50 @@ class TestColorbarComponentRange:
     def test_without_the_selected_component(self, outdir, fixtures, state, expected):
         got = self._range(outdir, fixtures, state, "--si", "--cb-data-range-all", "1")
         assert got == pytest.approx(expected)
+
+
+@pytestmark_pvbatch
+@pytest.mark.integration
+class TestColorbarShare:
+    """--cb-share on shared_colorbar_state.pvsm. Colorbar 1: the z displacement (points),
+    colorbar 2: W = 3 z + 1 (points), colorbar 3: cell data with the name and therefore the
+    lookup table of colorbar 1, constant 10."""
+
+    def _ranges(self, outdir, fixtures, *extra, name="o"):
+        r, rep = _inspect(*extra, "--size", "320", outname=os.path.join(outdir, name),
+                          state=os.path.join(fixtures, "shared_colorbar_state.pvsm"),
+                          datadir=None)
+        assert r.returncode == 0, r.stderr
+        return [cb["range"] for cb in rep["colorbars"]], r
+
+    def test_common_range_and_sym(self, outdir, fixtures):
+        flags = ["--cb-data-range-all", "1", "2"]
+        own, _ = self._ranges(outdir, fixtures, *flags, name="own")
+        lo, hi = min(own[0][0], own[1][0]), max(own[0][1], own[1][1])
+        assert own[0] != pytest.approx(own[1])
+        shared, r = self._ranges(outdir, fixtures, *flags, "--cb-share", "1", "2",
+                                 name="shared")
+        assert shared[0] == pytest.approx([lo, hi]) == shared[1]
+        assert "--cb-share" not in r.stderr
+        sym, _ = self._ranges(outdir, fixtures, *flags, "--cb-share", "1", "2",
+                              "--cb-sym", "1", "2", "--si", name="sym")
+        a = max(abs(lo), abs(hi))
+        assert sym[0] == pytest.approx([-a, a]) == sym[1]
+        assert os.path.isfile(os.path.join(outdir, "sym.png"))
+
+    def test_group_wins_over_colorbar_with_same_color_map(self, outdir, fixtures):
+        own, _ = self._ranges(outdir, fixtures, "--cb-data-range-all", "1", "2", name="own")
+        lo, hi = min(own[0][0], own[1][0]), max(own[0][1], own[1][1])
+        ranges, _ = self._ranges(outdir, fixtures, "--cb-data-range-all", "1", "2", "3",
+                                 "--cb-share", "1", "2", name="shared")
+        assert ranges[0] == pytest.approx([lo, hi]) == ranges[1]
+
+    def test_single_index_fails(self, outdir):
+        r = _run("--cb-data-range-all", "1", "--cb-share", "1", "--size", "320",
+                 outname=os.path.join(outdir, "out"))
+        assert r.returncode != 0
+        assert "two different indices" in r.stderr
+        assert "Traceback" not in r.stderr
 
 
 # ----------------------------------------------------------------

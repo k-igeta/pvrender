@@ -48,6 +48,10 @@ OUT_DIR is deleted and recreated. Everything is generated with paraview.simple
                        table still selecting component 2; the second with
                        InterpolateScalarsBeforeMapping off
   magnitude_state.pvsm  vector3 colored by the magnitude of V
+  shared_colorbar_state.pvsm  three render views side by side, three colorbars: PVD
+                       (test/data) colored by z-Displacement [m]; a Calculator's point
+                       array W = 3 z + 1; a Calculator's cell array named like the first
+                       one, constant 10, so colorbars 1 and 3 use one lookup table
 """
 
 import os
@@ -377,6 +381,35 @@ def make_component_states(out_dir):
         SaveState(os.path.join(out_dir, name))
 
 
+def make_shared_colorbar_state(out_dir):
+    """Three render views with one colorbar each, in this order: point data ARRAY, point
+    data 'W', and cell data named ARRAY (which shares the lookup table of the first)."""
+    layout = CreateLayout("Layout #1")
+    layout.SplitHorizontal(0, 1 / 3)
+    layout.SplitHorizontal(2, 0.5)
+    layout.SetSize(1200, 400)
+
+    pvd = PVDReader(registrationName="radial_wave.pvd", FileName=SRC_PVD)
+    w = Calculator(registrationName="CalculatorW", Input=pvd)
+    w.ResultArrayName = "W"
+    w.Function = f'3*"{ARRAY}" + 1'
+    cells = Calculator(registrationName="CalculatorCells", Input=pvd)
+    cells.AttributeType = "Cell Data"
+    cells.ResultArrayName = ARRAY
+    cells.Function = "10"
+
+    for hint, source, assoc, array in ((1, pvd, "POINTS", ARRAY), (5, w, "POINTS", "W"),
+                                       (6, cells, "CELLS", ARRAY)):
+        view = CreateView("RenderView")
+        AssignViewToLayout(view=view, layout=layout, hint=hint)
+        rep = Show(source, view)
+        ColorBy(rep, (assoc, array))
+        rep.SetScalarBarVisibility(view, True)
+        view.ResetCamera(False)
+    GetAnimationScene().UpdateAnimationUsingDataTimeSteps()
+    SaveState(os.path.join(out_dir, "shared_colorbar_state.pvsm"))
+
+
 def main():
     out_dir = os.path.abspath(sys.argv[1])
     if os.path.exists(out_dir):
@@ -404,6 +437,8 @@ def main():
     ResetSession()
     make_blocks_chart_state(out_dir)
     make_component_states(out_dir)
+    ResetSession()
+    make_shared_colorbar_state(out_dir)
 
 
 main()

@@ -186,6 +186,12 @@ pvpython pvrender.py scene.pvsm --cb-data-range-all 1 --save-image
 pvpython pvrender.py scene.pvsm --cb-data-range-all 1 --cb-sym 1 --save-animation
 ```
 
+**One common range for colorbars 1 and 2 (e.g. maximum and minimum principal stress),
+symmetrized around zero:**
+```bash
+pvpython pvrender.py scene.pvsm --cb-data-range-all 1 2 --cb-sym 1 2 --cb-share 1 2 --save-image
+```
+
 **Per-frame clamp — color range tracks data at each time step:**
 ```bash
 pvpython pvrender.py scene.pvsm --cb-data-range-clamp 1 --save-animation
@@ -262,10 +268,42 @@ After loading, pvrender checks the readers that feed the rendered layout or view
 | `--cb-data-range-clamp N [N …]` | Per-frame: set colorbar N's range to the data range at each time step |
 | `--cb-data-range-grow N [N …]` | Per-frame: grow colorbar N's range monotonically; never shrinks |
 | `--cb-sym N [N …]` | After any `--cb-data-range-*` mode: symmetrize to `[-A, +A]` where `A = max(\|min\|, \|max\|)` |
+| `--cb-share N N [N …]` | One common range for these colorbars: the union of their `--cb-data-range-all` ranges. Repeatable for several groups. See [Common range](#common-range---cb-share) |
 | `--list-colormaps` | Print a sorted, numbered list of all available colormap preset names (for use with `--cb-colormap`), then continue |
 | `--cb-colormap N COLORMAP` | Set colorbar N's colormap to a ParaView preset name (case-insensitive). Repeatable. |
 | `--cb-discretize N STEPS` | Divide colorbar N's colormap into STEPS uniform color bands (integer ≥ 2). Repeatable. |
 | `--cb-title N TEXT` | Set colorbar N's title. Repeatable. Pass `" "` (a single space) to clear it; `""` also works on shells that can pass it, but not through pvbatch on Windows |
+
+#### Common range (`--cb-share`)
+
+With `--cb-share`, every colorbar of a group gets the union of the group's
+`--cb-data-range-all` ranges, so equal values have equal colors if the colorbars also use the
+same colormap and the same number of bands (`--cb-colormap`, `--cb-discretize`):
+
+```bash
+pvbatch pvrender.py scene.pvsm --cb-data-range-all 1 2 --cb-sym 1 2 --cb-share 1 2 --si
+```
+
+For data ranges of -10 to 10 and -25 to 35:
+
+| | Colorbar 1 | Colorbar 2 |
+|---|---|---|
+| without `--cb-share` | -10 to 10 | -35 to 35 |
+| with `--cb-share 1 2` | -35 to 35 | -35 to 35 |
+
+- Each index of a group must also be in `--cb-data-range-all`; `--cb-range` and the per-frame
+  modes are not supported. A group needs at least two different indices, and a colorbar can be
+  in only one group.
+- `--cb-sym` is applied after the ranges are merged. It must name all colorbars of a group or
+  none; naming only some of them is an error.
+- A colorbar for which no data range is found gets the range of its group (with a warning).
+- Point and cell arrays with the same name are two colorbars with one color map, which has only
+  one range. The range of the group wins over the `--cb-range` or `--cb-data-range-all` range
+  of such a colorbar outside the group; a per-frame range wins over the range of the group. If
+  two groups use the same color map, one of them loses its range. All of these cases give a
+  warning.
+- ParaView changes the range of a log-scale color map if the data reaches zero or below. A
+  warning tells you when the ranges of a group differ because of this.
 
 **Common colormap choices (case-insensitive):**
 

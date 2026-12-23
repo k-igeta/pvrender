@@ -31,6 +31,7 @@ import subprocess
 import sys
 import pytest
 from os.path import abspath
+from types import SimpleNamespace
 
 # ----------------------------------------------------------------
 # Paths
@@ -130,6 +131,8 @@ def fixtures():
                  "scaled_rep_state.pvsm", "sequence_state.pvsm", "right_axis_state.pvsm",
                  "stats_chart_state.pvsm",
                  "blocks_chart_state.pvsm",
+                 "components_state.pvsm", "scalar_component_state.pvsm",
+                 "magnitude_state.pvsm",
                  os.path.join("data_big", "radial_wave.pvd"),
                  os.path.join("data_small", "radial_wave.pvd")):
         assert os.path.isfile(os.path.join(d, name)), r.stdout + r.stderr
@@ -890,6 +893,18 @@ class TestApplySym:
         assert lo == -7.0 and hi == 7.0
 
 
+@pytest.mark.parametrize("mode, component, n_components, expected", [
+    ("Magnitude", 2, 3, -1),   # a component number left over from an earlier selection
+    ("Component", 2, 3, 2),
+    ("Component", 0, 2, 0),
+    ("Component", 2, 1, -1),   # scalar: -1 is its signed range
+    ("Component", 2, 2, 1),    # drawn as the last component
+])
+def test_shown_component(mode, component, n_components, expected):
+    lut = SimpleNamespace(VectorMode=mode, VectorComponent=component)
+    assert pvrender._shown_component(lut, n_components) == expected
+
+
 # ----------------------------------------------------------------
 # Integration tests — colorbars (require pvbatch)
 # ----------------------------------------------------------------
@@ -1116,6 +1131,58 @@ class TestColorbars:
                  outname=os.path.join(outdir, "out"))
         assert r.returncode != 0
         assert "Traceback" not in r.stderr
+
+
+@pytestmark_pvbatch
+@pytest.mark.integration
+class TestColorbarComponentRange:
+    """--cb-data-range-* take the range of what the colorbar shows. components_state holds
+    three sources with an array V, colored by one lookup table that shows component 2:
+
+        t    vector3 Z    vector2 Y (drawn for component 2)    scalar
+        0    [-2, 1]      [-7, 0]                              [-1, 0]
+        1    [-5, 3]      [-3, 4]                              no V
+        2    [-1, 2]      [ 0, 3]                              [-8, 6]
+
+    All other components are +-100."""
+
+    def _range(self, outdir, fixtures, state, *flags):
+        r, rep = _inspect("--si", "--size", "160", *flags,
+                          outname=os.path.join(outdir, "o"),
+                          state=os.path.join(fixtures, state), datadir=None)
+        assert r.returncode == 0, r.stderr
+        # no source is skipped, and ParaView is not asked for a component an array lacks
+        assert "warning:" not in r.stderr
+        assert "Invalid component" not in r.stdout + r.stderr
+        return rep["colorbars"][0]["range"]
+
+    @pytest.mark.parametrize("mode, time, expected", [
+        ("all", "1", [-8, 6]),
+        ("clamp", "0", [-7, 1]),
+        ("clamp", "1", [-5, 4]),
+        ("clamp", "2", [-8, 6]),
+        ("grow", "1", [-7, 4]),
+        ("grow", "2", [-8, 6]),
+    ])
+    def test_component(self, outdir, fixtures, mode, time, expected):
+        got = self._range(outdir, fixtures, "components_state.pvsm",
+                          f"--cb-data-range-{mode}", "1", "--time", time)
+        assert got == pytest.approx(expected)
+
+    def test_component_symmetrized(self, outdir, fixtures):
+        got = self._range(outdir, fixtures, "components_state.pvsm",
+                          "--cb-data-range-clamp", "1", "--cb-sym", "1", "--time", "1")
+        assert got == pytest.approx([-5, 5])
+
+    def test_scalar_with_component_selection(self, outdir, fixtures):
+        got = self._range(outdir, fixtures, "scalar_component_state.pvsm",
+                          "--cb-data-range-all", "1")
+        assert got == pytest.approx([-8, 6])
+
+    def test_magnitude(self, outdir, fixtures):
+        got = self._range(outdir, fixtures, "magnitude_state.pvsm",
+                          "--cb-data-range-all", "1")
+        assert got == pytest.approx([math.sqrt(20001), math.sqrt(20025)])
 
 
 # ----------------------------------------------------------------

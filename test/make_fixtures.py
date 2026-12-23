@@ -40,6 +40,12 @@ OUT_DIR is deleted and recreated. Everything is generated with paraview.simple
   blocks_chart_state.pvsm  two quartile charts of PVD -> PlotOverLine (2 points) ->
                        PlotDataOverTime per point (blocks id=0, id=1): plot 1 selects both
                        blocks but shows only id=0; plot 2 selects only id=0
+  data_components/     vector3.pvd, vector2.pvd, scalar.pvd: a point array V with 3, 2 and 1
+                       components at times 0, 1, 2; scalar has no V at time 1
+  components_state.pvsm  those three sources colored by one lookup table that shows
+                       component 2 (Z) of V
+  scalar_component_state.pvsm  scalar alone, its lookup table still selecting component 2
+  magnitude_state.pvsm  vector3 alone, colored by the magnitude of V
 """
 
 import os
@@ -303,6 +309,72 @@ def make_blocks_chart_state(out_dir):
     SaveState(os.path.join(out_dir, "blocks_chart_state.pvsm"))
 
 
+def make_component_series(out_dir, name, steps):
+    """Write name.pvd: at time t = i the point array V has the tuples steps[i] (two points),
+    or the data has no V at all where steps[i] is None."""
+    import vtk
+    entries = []
+    for t, tuples in enumerate(steps):
+        points, verts = vtk.vtkPoints(), vtk.vtkCellArray()
+        for i in range(2):
+            points.InsertNextPoint(i, 0, 0)
+            verts.InsertNextCell(1)
+            verts.InsertCellPoint(i)
+        poly = vtk.vtkPolyData()
+        poly.SetPoints(points)
+        poly.SetVerts(verts)
+        if tuples is not None:
+            array = vtk.vtkDoubleArray()
+            array.SetName("V")
+            array.SetNumberOfComponents(len(tuples[0]))
+            for values in tuples:
+                array.InsertNextTuple(values)
+            poly.GetPointData().AddArray(array)
+        writer = vtk.vtkXMLPolyDataWriter()
+        writer.SetFileName(os.path.join(out_dir, f"{name}_{t}.vtp"))
+        writer.SetInputData(poly)
+        writer.Write()
+        entries.append(f'<DataSet timestep="{t}" file="{name}_{t}.vtp"/>')
+    path = os.path.join(out_dir, name + ".pvd")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write('<?xml version="1.0"?>\n<VTKFile type="Collection" version="0.1">\n<Collection>\n'
+                + "\n".join(entries) + "\n</Collection>\n</VTKFile>\n")
+    return path
+
+
+def make_component_states(out_dir):
+    """Sources whose arrays are all named V, at times 0, 1, 2. The values that the colorbar
+    does not show are far larger (+-100) than the shown ones, so a wrong component stands out."""
+    data = os.path.join(out_dir, "data_components")
+    os.makedirs(data)
+    vector3 = make_component_series(data, "vector3", [
+        [(-100, -100, z0), (100, 100, z1)] for z0, z1 in ((-2, 1), (-5, 3), (-1, 2))])
+    vector2 = make_component_series(data, "vector2", [
+        [(-100, y0), (100, y1)] for y0, y1 in ((-7, 0), (-3, 4), (0, 3))])
+    scalar = make_component_series(data, "scalar", [[(-1,), (0,)], None, [(-8,), (6,)]])
+
+    for name, paths, component in (
+            ("components_state.pvsm", (vector3, vector2, scalar), 2),
+            ("scalar_component_state.pvsm", (scalar,), 2),
+            ("magnitude_state.pvsm", (vector3,), None)):
+        ResetSession()
+        view, _ = new_render_layout((600, 600))
+        reps = []
+        for path in paths:
+            source = PVDReader(registrationName=os.path.basename(path), FileName=path)
+            rep = Show(source, view)
+            ColorBy(rep, ("POINTS", "V"))
+            reps.append(rep)
+        reps[0].SetScalarBarVisibility(view, True)
+        lut = GetColorTransferFunction("V")
+        if component is not None:
+            lut.VectorMode = "Component"
+            lut.VectorComponent = component
+        GetAnimationScene().PlayMode = "Snap To TimeSteps"
+        view.ResetCamera(False)
+        SaveState(os.path.join(out_dir, name))
+
+
 def main():
     out_dir = os.path.abspath(sys.argv[1])
     if os.path.exists(out_dir):
@@ -329,6 +401,7 @@ def main():
     make_stats_chart_state(out_dir)
     ResetSession()
     make_blocks_chart_state(out_dir)
+    make_component_states(out_dir)
 
 
 main()

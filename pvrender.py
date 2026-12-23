@@ -127,6 +127,8 @@ After loading, the readers feeding the rendered layout/view are checked:
     --cb-data-range-all N [N...]   Global min/max across all time steps (static).
     --cb-data-range-clamp N [N...] Per-frame range that tracks data each time step.
     --cb-data-range-grow N [N...]  Per-frame range that grows monotonically (never shrinks).
+    For a vector, the data ranges are those of the component the colorbar shows, or of the
+    magnitude.
 
     Modifiers:
     --cb-sym N [N...]              Symmetrize range around zero: [-A, +A] where
@@ -819,9 +821,18 @@ def print_colormaps():
         print("".join(parts).rstrip())
 
 
+def _shown_component(lut, n_components):
+    """The component of an array with n_components that lut colors by, for GetComponentRange:
+    -1 (the magnitude; for a scalar, its value) or the component lut selects. A lut keeps its
+    selection for arrays without that component, which are drawn by their last one."""
+    if n_components == 1 or lut.VectorMode != 'Component':
+        return -1
+    return min(lut.VectorComponent, n_components - 1)
+
+
 def _get_data_range_at_time(cb, views, t):
-    """Return (min, max) of cb's array at time t across all visible representations,
-    or None if no range could be found."""
+    """Return (min, max) of what cb shows of its array (a component or the magnitude) at
+    time t across all visible representations, or None if no range could be found."""
     GetAnimationScene().TimeKeeper.Time = t
     lo, hi = float('inf'), float('-inf')
     array_name = cb['array_name']
@@ -852,7 +863,8 @@ def _get_data_range_at_time(cb, views, t):
                 else:
                     arr_info = None
                 if arr_info is not None:
-                    r = arr_info.GetComponentRange(-1)
+                    r = arr_info.GetComponentRange(
+                        _shown_component(cb['lut'], arr_info.GetNumberOfComponents()))
                     lo = min(lo, r[0])
                     hi = max(hi, r[1])
             except Exception as e:

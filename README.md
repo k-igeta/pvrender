@@ -254,6 +254,8 @@ After loading, pvrender checks the readers that feed the rendered layout or view
 
 ### Colorbars
 
+The `--cb-data-range-*` options use the range of what the colorbar shows: for a vector array, the component selected in the state, or the magnitude.
+
 | Option | Description |
 |---|---|
 | `--list-colorbars` | Print the index, array name, and current range of each colorbar, then continue |

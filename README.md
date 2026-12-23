@@ -277,7 +277,8 @@ After loading, pvrender checks the readers that feed the rendered layout or view
 #### Common range (`--cb-share`)
 
 With `--cb-share`, every colorbar of a group gets the union of the group's
-`--cb-data-range-all` ranges, so their colors can be compared directly:
+`--cb-data-range-all` ranges, so equal values have equal colors if the colorbars also use the
+same colormap and the same number of bands (`--cb-colormap`, `--cb-discretize`):
 
 ```bash
 pvbatch pvrender.py scene.pvsm --cb-data-range-all 1 2 --cb-sym 1 2 --cb-share 1 2 --si
@@ -293,15 +294,16 @@ For data ranges of -10 to 10 and -25 to 35:
 - Each index of a group must also be in `--cb-data-range-all`; `--cb-range` and the per-frame
   modes are not supported. A group needs at least two different indices, and a colorbar can be
   in only one group.
-- `--cb-sym` is applied after the ranges are merged, to the colorbars it names. Give it for all
-  colorbars of a group or for none.
+- `--cb-sym` is applied after the ranges are merged. It must name all colorbars of a group or
+  none; naming only some of them is an error.
 - A colorbar for which no data range is found gets the range of its group (with a warning).
-- Point and cell arrays with the same name are two colorbars with one color map. The range of
-  the group wins over the `--cb-range` or `--cb-data-range-all` range of such a colorbar
-  outside the group.
-- A warning tells you when a group did not end up with one common range: `--cb-sym` for only
-  some of its colorbars, a log-scale color map and data that reaches zero or below, or a color
-  map that is also used by another group or by a colorbar with a per-frame range.
+- Point and cell arrays with the same name are two colorbars with one color map, which has only
+  one range. The range of the group wins over the `--cb-range` or `--cb-data-range-all` range
+  of such a colorbar outside the group; a per-frame range wins over the range of the group. If
+  two groups use the same color map, one of them loses its range. All of these cases give a
+  warning.
+- ParaView changes the range of a log-scale color map if the data reaches zero or below. A
+  warning tells you when the ranges of a group differ because of this.
 
 **Common colormap choices (case-insensitive):**
 

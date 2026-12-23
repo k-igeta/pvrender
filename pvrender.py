@@ -134,8 +134,8 @@ After loading, the readers feeding the rendered layout/view are checked:
                                    for the same index.
     --cb-share N N [N...]          One common range for these colorbars: the union of their
                                    --cb-data-range-all ranges. Repeatable. --cb-sym is
-                                   applied after the ranges are merged, per colorbar: give
-                                   it for all colorbars of a group or for none.
+                                   applied after the ranges are merged and must name all
+                                   colorbars of a group or none.
 
     Appearance:
     --cb-colormap N COLORMAP       Set colormap preset name (case-insensitive). Repeatable.
@@ -988,6 +988,11 @@ def validate_colorbar_args(args, n_colorbars):
                 f"error: colorbar index {sorted(members & shared)} appears in two "
                 f"--cb-share groups"
             )
+        if members & sym and members - sym:
+            raise SystemExit(
+                f"error: --cb-share {sorted(members)}: --cb-sym is missing for "
+                f"{sorted(members - sym)}; give it for all colorbars of the group or for none"
+            )
         shared |= members
 
     # Index bounds (includes --cb-colormap and --cb-discretize indices)
@@ -1051,33 +1056,52 @@ def share_ranges(ranges, groups):
             ranges.update((n, union) for n in group)
 
 
-def _warn_unless_common_range(group, colorbars):
-    """Warn when the color maps of a --cb-share group ended up with different ranges."""
-    members = sorted(set(group))
-    ranges = []
-    for n in members:
-        points = colorbars[n - 1]['lut'].RGBPoints
-        ranges.append((points[0], points[-4]))
-    lo, hi = ranges[0]
-    tol = 1e-9 * max(abs(lo), abs(hi))
-    if all(abs(a - lo) <= tol and abs(b - hi) <= tol for a, b in ranges):
+def _warn_unless_common_range(group, requested, per_frame, colorbars):
+    """Warn when the colorbars of a --cb-share group don't show the range of the group, because
+    a colorbar outside the group needs another range on the same color map, or because ParaView
+    changed the range. requested = {colorbar index: (min, max)} of the static ranges."""
+    flag = f"--cb-share {' '.join(map(str, group))}"
+    lo, hi = requested[group[0]]
+    luts = [colorbars[n - 1]['lut'] for n in group]
+    conflict = False
+    for n in sorted((set(requested) | per_frame) - set(group)):
+        if colorbars[n - 1]['lut'] not in luts:
+            continue
+        if n in per_frame:
+            warn(f"{flag}: colorbar {n} uses a color map of the group; its per-frame range "
+                 f"replaces the common range")
+        elif requested[n] != (lo, hi):
+            a, b = requested[n]
+            warn(f"{flag}: colorbar {n} uses a color map of the group, but its range would be "
+                 f"[{a:.6g}, {b:.6g}] instead of [{lo:.6g}, {hi:.6g}]; a color map has only one "
+                 f"range")
+            conflict = True
+    if conflict:
         return
-    found = ", ".join(f"colorbar {n} [{a:.6g}, {b:.6g}]" for n, (a, b) in zip(members, ranges))
-    warn(f"--cb-share {' '.join(map(str, group))}: the colorbars did not get one common range "
-         f"({found}). Possible causes: --cb-sym for only some of them, a log-scale color map, "
-         f"or a color map that another group uses too")
+
+    # A categorical color map can have no points, and then has no range
+    points = {n: list(colorbars[n - 1]['lut'].RGBPoints) for n in sorted(set(group))}
+    ranges = {n: (p[0], p[-4]) for n, p in points.items() if p}
+    tol = 1e-9 * max(abs(lo), abs(hi))
+    if any(max(r[i] for r in ranges.values()) - min(r[i] for r in ranges.values()) > tol
+           for i in (0, 1) if ranges):
+        found = ", ".join(f"colorbar {n} [{a:.6g}, {b:.6g}]" for n, (a, b) in ranges.items())
+        warn(f"{flag}: the colorbars did not get one common range ({found}), e.g. because of a "
+             f"log-scale color map and data <= 0")
 
 
 def apply_static_colorbar_limits(args, colorbars, views):
     """Apply --cb-range and --cb-data-range-all; --cb-share merges the latter per group."""
     sym = set(args.cb_sym)
     groups = args.cb_share or []
+    requested = {}   # {colorbar index: (min, max)}
 
     for item in (args.cb_range or []):
         n, lo, hi = int(item[0]), float(item[1]), float(item[2])
         lut = colorbars[n - 1]['lut']
         _disable_auto_rescale(lut)
         lut.RescaleTransferFunction(lo, hi)
+        requested[n] = (lo, hi)
 
     ranges = {n: _get_global_data_range(colorbars[n - 1], views) for n in args.cb_data_range_all}
     without_data = {n for n, r in ranges.items() if r is None}
@@ -1100,15 +1124,12 @@ def apply_static_colorbar_limits(args, colorbars, views):
         lut = colorbars[n - 1]['lut']
         _disable_auto_rescale(lut)
         lut.RescaleTransferFunction(lo, hi)
+        requested[n] = (lo, hi)
 
-    per_frame = sorted(set(args.cb_data_range_clamp) | set(args.cb_data_range_grow))
+    per_frame = set(args.cb_data_range_clamp) | set(args.cb_data_range_grow)
     for group in groups:
-        if ranges[group[0]] is not None:
-            _warn_unless_common_range(group, colorbars)
-        for n in per_frame:
-            if any(colorbars[n - 1]['lut'] == colorbars[m - 1]['lut'] for m in group):
-                warn(f"--cb-share {' '.join(map(str, group))}: colorbar {n} uses a color map of "
-                     f"the group; its per-frame range replaces the common range")
+        if group[0] in requested:
+            _warn_unless_common_range(group, requested, per_frame, colorbars)
 
 
 def precompute_dynamic_colorbar_ranges(args, colorbars, views, animation_scene, frame_times,
@@ -2263,8 +2284,8 @@ def parse_args(argv=None):
         nargs='+', type=int, metavar='N', default=[])
     g_cb.add_argument('--cb-share',
         help="One common range for the colorbars N N ... (two or more): the union of their "
-             "--cb-data-range-all ranges. --cb-sym is applied after the merge, per colorbar. "
-             "Repeatable for several groups.",
+             "--cb-data-range-all ranges. --cb-sym is applied after the merge and must name all "
+             "colorbars of a group or none. Repeatable for several groups.",
         nargs='+', type=int, metavar='N',
         action='append', default=None)
     g_cb.add_argument('--cb-colormap',

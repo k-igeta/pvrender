@@ -414,6 +414,26 @@ def test_cb_share_wins_over_colorbar_with_same_color_map(monkeypatch, capsys, fl
             "would be [10, 11] instead of [-1, 4]") in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("flags, expected, ignored, used", [
+    (["--cb-data-range-all", "1", "2"], (10, 11), 1, 2),
+    (["--cb-data-range-all", "2", "1"], (-1, 1), 2, 1),
+    (["--cb-range", "2", "3", "4", "--cb-data-range-all", "1"], (-1, 1), 2, 1),
+    (["--cb-data-range-all", "2", "--cb-data-range-clamp", "1"], (10, 11), 2, 1),
+])
+def test_static_ranges_on_one_color_map_warn(monkeypatch, capsys, flags, expected, ignored, used):
+    one, other = _FakeLut(), _FakeLut()
+    data = [(-1.0, 1.0), (10.0, 11.0), (0.0, 4.0)]
+    assert _apply_limits(monkeypatch, data, *flags, luts=[one, one, other])[0] == expected
+    assert capsys.readouterr().err == (
+        f"warning: colorbar {ignored} uses the color map of colorbar {used}, which has only one "
+        f"range; the range of colorbar {ignored} is ignored\n")
+    # no conflict: color maps of their own, or equal ranges
+    _apply_limits(monkeypatch, data, *flags)
+    _apply_limits(monkeypatch, [(-1.0, 1.0)] * 2, "--cb-data-range-all", "1", "2",
+                  luts=[one, one])
+    assert capsys.readouterr().err == ""
+
+
 def test_cb_share_same_color_map_and_range_is_no_conflict(monkeypatch, capsys):
     one, other = _FakeLut(), _FakeLut()
     _apply_limits(monkeypatch, [(-1.0, 1.0), (-1.0, 4.0), (0.0, 4.0)],
@@ -1089,17 +1109,23 @@ def test_shown_component(mode, component, n_components, expected):
     assert pvrender._shown_component(lut, n_components, SimpleNamespace(), "POINTS") == expected
 
 
-@pytest.mark.parametrize("field_assoc, interpolate, categories, expected", [
-    ("POINTS", 1, 0, -1),
-    ("POINTS", 0, 0, 1),
-    ("POINTS", 1, 1, 1),
-    ("CELLS", 1, 0, 1),
+@pytest.mark.parametrize("field_assoc, representation, interpolate, categories, expected", [
+    ("POINTS", "Surface", 1, 0, -1),
+    ("POINTS", "Wireframe", 1, 0, -1),
+    ("POINTS", "Surface", 0, 0, 1),
+    ("POINTS", "Surface", 1, 1, 1),
+    ("CELLS", "Surface", 1, 0, 1),
+    ("POINTS", "Point Gaussian", 1, 0, 1),
+    ("POINTS", "3D Glyphs", 1, 0, 1),
+    ("POINTS", "Slice", 1, 0, 1),
 ])
-def test_shown_component_missing_in_array(field_assoc, interpolate, categories, expected):
+def test_shown_component_missing_in_array(field_assoc, representation, interpolate, categories,
+                                          expected):
     """Component 2 of a 2-component array: what ParaView 6.2 draws (checked by rendering)."""
     lut = SimpleNamespace(VectorMode="Component", VectorComponent=2,
                           InterpretValuesAsCategories=categories)
-    rep = SimpleNamespace(InterpolateScalarsBeforeMapping=interpolate)
+    rep = SimpleNamespace(InterpolateScalarsBeforeMapping=interpolate,
+                          Representation=representation)
     assert pvrender._shown_component(lut, 2, rep, field_assoc) == expected
 
 
@@ -1389,7 +1415,7 @@ class TestColorbarsOfSameName:
                           state=os.path.join(fixtures, "same_name_state.pvsm"), datadir=None)
         assert r.returncode == 0, r.stderr
         assert len(rep["colorbars"]) == 3
-        return [cb["range"] for cb in rep["colorbars"]], r.stderr
+        return [cb["range"] for cb in rep["colorbars"]], r
 
     @pytest.mark.parametrize("mode, first, second", [
         ("all", [5, 30], [-5, 3]),
@@ -1397,11 +1423,11 @@ class TestColorbarsOfSameName:
         ("grow", [5, 20], [-2, 3]),
     ])
     def test_separate_color_map(self, outdir, fixtures, mode, first, second):
-        got, err = self._ranges(outdir, fixtures, "--si", "--time", "1",
-                                f"--cb-data-range-{mode}", "1", "2")
+        got, r = self._ranges(outdir, fixtures, "--si", "--time", "1",
+                              f"--cb-data-range-{mode}", "1", "2")
         assert got[0] == pytest.approx(first)
         assert got[1] == pytest.approx(second)
-        assert "warning:" not in err
+        assert "warning:" not in r.stderr
 
     def test_separate_color_map_in_animation(self, outdir, fixtures):
         # the ranges left by the last frame, t = 2
@@ -1410,15 +1436,21 @@ class TestColorbarsOfSameName:
         assert got[0] == pytest.approx([15, 30])
         assert got[1] == pytest.approx([-5, 2])
 
-    def test_cell_data(self, outdir, fixtures):
-        got, _ = self._ranges(outdir, fixtures, "--cb-data-range-all", "3")
+    def test_static_ranges_on_one_color_map(self, outdir, fixtures):
+        got, r = self._ranges(outdir, fixtures, "--list-colorbars", "--cb-data-range-all", "1", "3")
         assert got[2] == pytest.approx([7, 7], abs=0.01)  # ParaView widens a constant range
+        assert "colorbar 1 uses the color map of colorbar 3" in r.stderr
+        rows = [line for line in r.stdout.splitlines() if " V " in line]
+        assert "color map" not in rows[0]
+        assert "(separate color map)" in rows[1]
+        assert "(color map of 1)" in rows[2]
 
     def test_per_frame_ranges_on_one_color_map(self, outdir, fixtures):
-        got, err = self._ranges(outdir, fixtures, "--si", "--time", "1",
-                                "--cb-data-range-clamp", "1", "3")
-        assert got[0] == pytest.approx([10, 20])
-        assert "colorbar 3 uses the color map of colorbar 1" in err
+        # t = 2 is outside the frame window, so the ranges are computed twice
+        got, r = self._ranges(outdir, fixtures, "--si", "--time", "2", "--frame-end", "1",
+                              "--cb-data-range-clamp", "1", "3")
+        assert got[0] == pytest.approx([15, 30])
+        assert r.stderr.count("colorbar 3 uses the color map of colorbar 1") == 1
 
 
 @pytestmark_pvbatch

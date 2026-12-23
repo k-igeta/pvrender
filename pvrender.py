@@ -806,6 +806,11 @@ def print_colorbars(colorbars):
             range_str = f"[{pts[0]:.6g}, {pts[-4]:.6g}]" if pts else "(unknown)"
         except Exception:
             range_str = "(unknown)"
+        first = next(j for j, other in enumerate(colorbars) if other['lut'] == cb['lut'])
+        if first < i:
+            range_str += f"  (color map of {first+1})"
+        elif _lut_name(cb['lut']).startswith('Separate_'):
+            range_str += "  (separate color map)"
         print(f"  {i+1:>3}  {cb['array_name']:<30}  {cb['field_assoc']:<8}  {range_str}")
 
 
@@ -829,15 +834,17 @@ def print_colormaps():
 def _shown_component(lut, n_components, rep, field_assoc):
     """The component by which rep, colored through lut, draws an array with n_components, for
     GetComponentRange: -1 is the magnitude (for a scalar, its value). A lut keeps its selected
-    component also for an array that lacks it. ParaView 6.2 then draws the magnitude where it
-    maps colors through a texture (point data by default), otherwise the last component."""
+    component also for an array that lacks it. ParaView 6.2 then draws the magnitude for point
+    data on surfaces, lines and points by default, otherwise the last component (checked by
+    rendering, except for volumes)."""
     if n_components == 1 or lut.VectorMode != 'Component':
         return -1
     if lut.VectorComponent < n_components:
         return lut.VectorComponent
-    texture = (field_assoc == 'POINTS' and rep.InterpolateScalarsBeforeMapping
-               and not lut.InterpretValuesAsCategories)
-    return -1 if texture else n_components - 1
+    magnitude = (field_assoc == 'POINTS' and rep.InterpolateScalarsBeforeMapping
+                 and not lut.InterpretValuesAsCategories
+                 and rep.Representation not in ('3D Glyphs', 'Point Gaussian', 'Slice', 'Volume'))
+    return -1 if magnitude else n_components - 1
 
 
 def _get_data_range_at_time(cb, views, t):
@@ -1111,6 +1118,28 @@ def _warn_unless_common_range(group, requested, per_frame, colorbars):
              f"log-scale color map and data <= 0")
 
 
+def _warn_color_map_reused(n, used, what='range'):
+    """Warn that colorbar n does not get its range, because colorbar used has the same LUT."""
+    warn(f"colorbar {n} uses the color map of colorbar {used}, which has only one range; the "
+         f"{what} of colorbar {n} is ignored")
+
+
+def _warn_replaced_static_ranges(requested, per_frame, shared, colorbars):
+    """Warn about static ranges that another colorbar with the same LUT replaces: one with a
+    per-frame range, or else the last static one. requested = {colorbar index: (min, max)} in
+    the order applied. LUTs of --cb-share groups (indices shared) are left to
+    _warn_unless_common_range."""
+    lut = {n: colorbars[n - 1]['lut'] for n in [*requested, *per_frame, *shared]}
+    group_luts = [lut[n] for n in shared]
+    for n in requested:
+        if lut[n] in group_luts:
+            continue
+        later = [m for m in sorted(per_frame) if lut[m] == lut[n]]
+        used = later[0] if later else [m for m in requested if lut[m] == lut[n]][-1]
+        if later or requested[used] != requested[n]:
+            _warn_color_map_reused(n, used)
+
+
 def apply_static_colorbar_limits(args, colorbars, views):
     """Apply --cb-range and --cb-data-range-all; --cb-share merges the latter per group."""
     sym = set(args.cb_sym)
@@ -1151,6 +1180,7 @@ def apply_static_colorbar_limits(args, colorbars, views):
     for group in groups:
         if group[0] in requested:
             _warn_unless_common_range(group, requested, per_frame, colorbars)
+    _warn_replaced_static_ranges(requested, per_frame, shared, colorbars)
 
 
 def _lut_name(lut):
@@ -1190,8 +1220,8 @@ def precompute_dynamic_colorbar_ranges(args, colorbars, views, animation_scene, 
         cb = colorbars[n - 1]
         lut_name = _lut_name(cb['lut'])
         if lut_name in owners:
-            warn(f"colorbar {n} uses the color map of colorbar {owners[lut_name]}, which has only "
-                 f"one range; the per-frame range of colorbar {n} is ignored")
+            if at_time is None:   # the call for a screenshot time comes second
+                _warn_color_map_reused(n, owners[lut_name], 'per-frame range')
             continue
         entries = []
         for t in _frames_up_to(frame_times, at_time, n in grow):

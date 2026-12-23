@@ -821,13 +821,18 @@ def print_colormaps():
         print("".join(parts).rstrip())
 
 
-def _shown_component(lut, n_components):
-    """The component of an array with n_components that lut colors by, for GetComponentRange:
-    -1 (the magnitude; for a scalar, its value) or the component lut selects. A lut keeps its
-    selection for arrays without that component, which are drawn by their last one."""
+def _shown_component(lut, n_components, rep, field_assoc):
+    """The component by which rep, colored through lut, draws an array with n_components, for
+    GetComponentRange: -1 is the magnitude (for a scalar, its value). A lut keeps its selected
+    component also for an array that lacks it. ParaView 6.2 then draws the magnitude where it
+    maps colors through a texture (point data by default), otherwise the last component."""
     if n_components == 1 or lut.VectorMode != 'Component':
         return -1
-    return min(lut.VectorComponent, n_components - 1)
+    if lut.VectorComponent < n_components:
+        return lut.VectorComponent
+    texture = (field_assoc == 'POINTS' and rep.InterpolateScalarsBeforeMapping
+               and not lut.InterpretValuesAsCategories)
+    return -1 if texture else n_components - 1
 
 
 def _get_data_range_at_time(cb, views, t):
@@ -863,8 +868,8 @@ def _get_data_range_at_time(cb, views, t):
                 else:
                     arr_info = None
                 if arr_info is not None:
-                    r = arr_info.GetComponentRange(
-                        _shown_component(cb['lut'], arr_info.GetNumberOfComponents()))
+                    r = arr_info.GetComponentRange(_shown_component(
+                        cb['lut'], arr_info.GetNumberOfComponents(), rep, field_assoc))
                     lo = min(lo, r[0])
                     hi = max(hi, r[1])
             except Exception as e:

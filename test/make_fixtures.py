@@ -42,10 +42,12 @@ OUT_DIR is deleted and recreated. Everything is generated with paraview.simple
                        blocks but shows only id=0; plot 2 selects only id=0
   data_components/     vector3.pvd, vector2.pvd, scalar.pvd: a point array V with 3, 2 and 1
                        components at times 0, 1, 2; scalar has no V at time 1
-  components_state.pvsm  those three sources colored by one lookup table that shows
-                       component 2 (Z) of V
-  scalar_component_state.pvsm  scalar alone, its lookup table still selecting component 2
-  magnitude_state.pvsm  vector3 alone, colored by the magnitude of V
+  component_state.pvsm  vector3 colored by component 2 (Z) of V
+  scalar_component_state.pvsm  scalar, its lookup table still selecting component 2
+  missing_component_state.pvsm, missing_component_direct_state.pvsm  vector2, its lookup
+                       table still selecting component 2; the second with
+                       InterpolateScalarsBeforeMapping off
+  magnitude_state.pvsm  vector3 colored by the magnitude of V
 """
 
 import os
@@ -343,33 +345,33 @@ def make_component_series(out_dir, name, steps):
 
 
 def make_component_states(out_dir):
-    """Sources whose arrays are all named V, at times 0, 1, 2. The values that the colorbar
-    does not show are far larger (+-100) than the shown ones, so a wrong component stands out."""
+    """One source each, colored by an array V at times 0, 1, 2. The components a colorbar
+    should not show are +-100, so a wrong component stands out. (Do not put sources that lack
+    the selected component next to others in one view: ParaView 6.2 can crash on it.)"""
     data = os.path.join(out_dir, "data_components")
     os.makedirs(data)
     vector3 = make_component_series(data, "vector3", [
-        [(-100, -100, z0), (100, 100, z1)] for z0, z1 in ((-2, 1), (-5, 3), (-1, 2))])
+        [(-100, -100, z0), (100, 100, z1)] for z0, z1 in ((-2, 1), (-1, 3), (-5, 2))])
     vector2 = make_component_series(data, "vector2", [
         [(-100, y0), (100, y1)] for y0, y1 in ((-7, 0), (-3, 4), (0, 3))])
     scalar = make_component_series(data, "scalar", [[(-1,), (0,)], None, [(-8,), (6,)]])
 
-    for name, paths, component in (
-            ("components_state.pvsm", (vector3, vector2, scalar), 2),
-            ("scalar_component_state.pvsm", (scalar,), 2),
-            ("magnitude_state.pvsm", (vector3,), None)):
+    for name, path, mode, interpolate in (
+            ("component_state.pvsm", vector3, "Component", 1),
+            ("scalar_component_state.pvsm", scalar, "Component", 1),
+            ("missing_component_state.pvsm", vector2, "Component", 1),
+            ("missing_component_direct_state.pvsm", vector2, "Component", 0),
+            ("magnitude_state.pvsm", vector3, "Magnitude", 1)):
         ResetSession()
         view, _ = new_render_layout((600, 600))
-        reps = []
-        for path in paths:
-            source = PVDReader(registrationName=os.path.basename(path), FileName=path)
-            rep = Show(source, view)
-            ColorBy(rep, ("POINTS", "V"))
-            reps.append(rep)
-        reps[0].SetScalarBarVisibility(view, True)
+        source = PVDReader(registrationName=os.path.basename(path), FileName=path)
+        rep = Show(source, view)
+        ColorBy(rep, ("POINTS", "V"))
+        rep.InterpolateScalarsBeforeMapping = interpolate
+        rep.SetScalarBarVisibility(view, True)
         lut = GetColorTransferFunction("V")
-        if component is not None:
-            lut.VectorMode = "Component"
-            lut.VectorComponent = component
+        lut.VectorMode = mode
+        lut.VectorComponent = 2
         GetAnimationScene().PlayMode = "Snap To TimeSteps"
         view.ResetCamera(False)
         SaveState(os.path.join(out_dir, name))

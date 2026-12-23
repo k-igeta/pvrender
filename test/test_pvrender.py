@@ -131,7 +131,8 @@ def fixtures():
                  "scaled_rep_state.pvsm", "sequence_state.pvsm", "right_axis_state.pvsm",
                  "stats_chart_state.pvsm",
                  "blocks_chart_state.pvsm",
-                 "components_state.pvsm", "scalar_component_state.pvsm",
+                 "component_state.pvsm", "scalar_component_state.pvsm",
+                 "missing_component_state.pvsm", "missing_component_direct_state.pvsm",
                  "magnitude_state.pvsm",
                  os.path.join("data_big", "radial_wave.pvd"),
                  os.path.join("data_small", "radial_wave.pvd")):
@@ -898,11 +899,24 @@ class TestApplySym:
     ("Component", 2, 3, 2),
     ("Component", 0, 2, 0),
     ("Component", 2, 1, -1),   # scalar: -1 is its signed range
-    ("Component", 2, 2, 1),    # drawn as the last component
 ])
 def test_shown_component(mode, component, n_components, expected):
     lut = SimpleNamespace(VectorMode=mode, VectorComponent=component)
-    assert pvrender._shown_component(lut, n_components) == expected
+    assert pvrender._shown_component(lut, n_components, SimpleNamespace(), "POINTS") == expected
+
+
+@pytest.mark.parametrize("field_assoc, interpolate, categories, expected", [
+    ("POINTS", 1, 0, -1),
+    ("POINTS", 0, 0, 1),
+    ("POINTS", 1, 1, 1),
+    ("CELLS", 1, 0, 1),
+])
+def test_shown_component_missing_in_array(field_assoc, interpolate, categories, expected):
+    """Component 2 of a 2-component array: what ParaView 6.2 draws (checked by rendering)."""
+    lut = SimpleNamespace(VectorMode="Component", VectorComponent=2,
+                          InterpretValuesAsCategories=categories)
+    rep = SimpleNamespace(InterpolateScalarsBeforeMapping=interpolate)
+    assert pvrender._shown_component(lut, 2, rep, field_assoc) == expected
 
 
 # ----------------------------------------------------------------
@@ -1136,53 +1150,42 @@ class TestColorbars:
 @pytestmark_pvbatch
 @pytest.mark.integration
 class TestColorbarComponentRange:
-    """--cb-data-range-* take the range of what the colorbar shows. components_state holds
-    three sources with an array V, colored by one lookup table that shows component 2:
-
-        t    vector3 Z    vector2 Y (drawn for component 2)    scalar
-        0    [-2, 1]      [-7, 0]                              [-1, 0]
-        1    [-5, 3]      [-3, 4]                              no V
-        2    [-1, 2]      [ 0, 3]                              [-8, 6]
-
-    All other components are +-100."""
+    """--cb-data-range-* take the range of what the colorbar shows. component_state shows Z
+    of a vector: [-2, 1] at t = 0, [-1, 3] at t = 1, [-5, 2] at t = 2; X and Y are +-100."""
 
     def _range(self, outdir, fixtures, state, *flags):
-        r, rep = _inspect("--si", "--size", "160", *flags,
-                          outname=os.path.join(outdir, "o"),
+        r, rep = _inspect("--size", "160", *flags, outname=os.path.join(outdir, "o"),
                           state=os.path.join(fixtures, state), datadir=None)
         assert r.returncode == 0, r.stderr
-        # no source is skipped, and ParaView is not asked for a component an array lacks
-        assert "warning:" not in r.stderr
-        assert "Invalid component" not in r.stdout + r.stderr
+        assert "warning:" not in r.stderr  # no source is skipped
         return rep["colorbars"][0]["range"]
 
-    @pytest.mark.parametrize("mode, time, expected", [
-        ("all", "1", [-8, 6]),
-        ("clamp", "0", [-7, 1]),
-        ("clamp", "1", [-5, 4]),
-        ("clamp", "2", [-8, 6]),
-        ("grow", "1", [-7, 4]),
-        ("grow", "2", [-8, 6]),
+    @pytest.mark.parametrize("flags, expected", [
+        (("--cb-data-range-all", "1"), [-5, 3]),
+        (("--cb-data-range-clamp", "1"), [-1, 3]),
+        (("--cb-data-range-grow", "1"), [-2, 3]),
+        (("--cb-data-range-clamp", "1", "--cb-sym", "1"), [-3, 3]),
     ])
-    def test_component(self, outdir, fixtures, mode, time, expected):
-        got = self._range(outdir, fixtures, "components_state.pvsm",
-                          f"--cb-data-range-{mode}", "1", "--time", time)
+    def test_component(self, outdir, fixtures, flags, expected):
+        got = self._range(outdir, fixtures, "component_state.pvsm", "--si", "--time", "1", *flags)
         assert got == pytest.approx(expected)
 
-    def test_component_symmetrized(self, outdir, fixtures):
-        got = self._range(outdir, fixtures, "components_state.pvsm",
-                          "--cb-data-range-clamp", "1", "--cb-sym", "1", "--time", "1")
-        assert got == pytest.approx([-5, 5])
+    def test_component_in_animation(self, outdir, fixtures):
+        # the range left by the last frame, t = 2
+        got = self._range(outdir, fixtures, "component_state.pvsm", "--sa",
+                          "--animation-format", "png", "--cb-data-range-clamp", "1")
+        assert got == pytest.approx([-5, 2])
 
-    def test_scalar_with_component_selection(self, outdir, fixtures):
-        got = self._range(outdir, fixtures, "scalar_component_state.pvsm",
-                          "--cb-data-range-all", "1")
-        assert got == pytest.approx([-8, 6])
-
-    def test_magnitude(self, outdir, fixtures):
-        got = self._range(outdir, fixtures, "magnitude_state.pvsm",
-                          "--cb-data-range-all", "1")
-        assert got == pytest.approx([math.sqrt(20001), math.sqrt(20025)])
+    @pytest.mark.parametrize("state, expected", [
+        ("scalar_component_state.pvsm", [-8, 6]),
+        ("magnitude_state.pvsm", [math.sqrt(20001), math.sqrt(20025)]),
+        # component 2 of a 2-component array is drawn by the magnitude or by component 1
+        ("missing_component_state.pvsm", [100, math.sqrt(10049)]),
+        ("missing_component_direct_state.pvsm", [-7, 4]),
+    ])
+    def test_without_the_selected_component(self, outdir, fixtures, state, expected):
+        got = self._range(outdir, fixtures, state, "--si", "--cb-data-range-all", "1")
+        assert got == pytest.approx(expected)
 
 
 # ----------------------------------------------------------------

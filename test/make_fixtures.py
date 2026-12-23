@@ -40,6 +40,17 @@ OUT_DIR is deleted and recreated. Everything is generated with paraview.simple
   blocks_chart_state.pvsm  two quartile charts of PVD -> PlotOverLine (2 points) ->
                        PlotDataOverTime per point (blocks id=0, id=1): plot 1 selects both
                        blocks but shows only id=0; plot 2 selects only id=0
+  data_components/     vector3.pvd, vector2.pvd, scalar.pvd: a point array V with 3, 2 and 1
+                       components at times 0, 1, 2; scalar has no V at time 1
+  component_state.pvsm  vector3 colored by component 2 (Z) of V
+  scalar_component_state.pvsm  scalar, its lookup table still selecting component 2
+  missing_component_state.pvsm, missing_component_direct_state.pvsm  vector2, its lookup
+                       table still selecting component 2; the second with
+                       InterpolateScalarsBeforeMapping off
+  magnitude_state.pvsm  vector3 colored by the magnitude of V
+  same_name_state.pvsm  three render views, each with a source colored by an array V:
+                       point data by the magnitude; vector3 by Z, with a separate color map;
+                       cell data (constant 7) of a source that also has point data V
   shared_colorbar_state.pvsm  three render views side by side, three colorbars: PVD
                        (test/data) colored by z-Displacement [m]; a Calculator's point
                        array W = 3 z + 1; a Calculator's cell array named like the first
@@ -307,6 +318,107 @@ def make_blocks_chart_state(out_dir):
     SaveState(os.path.join(out_dir, "blocks_chart_state.pvsm"))
 
 
+def make_component_series(out_dir, name, steps):
+    """Write name.pvd: at time t = i the point array V has the tuples steps[i] (two points),
+    or the data has no V at all where steps[i] is None."""
+    import vtk
+    entries = []
+    for t, tuples in enumerate(steps):
+        points, verts = vtk.vtkPoints(), vtk.vtkCellArray()
+        for i in range(2):
+            points.InsertNextPoint(i, 0, 0)
+            verts.InsertNextCell(1)
+            verts.InsertCellPoint(i)
+        poly = vtk.vtkPolyData()
+        poly.SetPoints(points)
+        poly.SetVerts(verts)
+        if tuples is not None:
+            array = vtk.vtkDoubleArray()
+            array.SetName("V")
+            array.SetNumberOfComponents(len(tuples[0]))
+            for values in tuples:
+                array.InsertNextTuple(values)
+            poly.GetPointData().AddArray(array)
+        writer = vtk.vtkXMLPolyDataWriter()
+        writer.SetFileName(os.path.join(out_dir, f"{name}_{t}.vtp"))
+        writer.SetInputData(poly)
+        writer.Write()
+        entries.append(f'<DataSet timestep="{t}" file="{name}_{t}.vtp"/>')
+    path = os.path.join(out_dir, name + ".pvd")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write('<?xml version="1.0"?>\n<VTKFile type="Collection" version="0.1">\n<Collection>\n'
+                + "\n".join(entries) + "\n</Collection>\n</VTKFile>\n")
+    return path
+
+
+def make_component_states(out_dir):
+    """One source each, colored by an array V at times 0, 1, 2. The components a colorbar
+    should not show are +-100, so a wrong component stands out. (Do not put sources that lack
+    the selected component next to others in one view: ParaView 6.2 can crash on it.)"""
+    data = os.path.join(out_dir, "data_components")
+    os.makedirs(data)
+    vector3 = make_component_series(data, "vector3", [
+        [(-100, -100, z0), (100, 100, z1)] for z0, z1 in ((-2, 1), (-1, 3), (-5, 2))])
+    vector2 = make_component_series(data, "vector2", [
+        [(-100, y0), (100, y1)] for y0, y1 in ((-7, 0), (-3, 4), (0, 3))])
+    scalar = make_component_series(data, "scalar", [[(-1,), (0,)], None, [(-8,), (6,)]])
+
+    for name, path, mode, interpolate in (
+            ("component_state.pvsm", vector3, "Component", 1),
+            ("scalar_component_state.pvsm", scalar, "Component", 1),
+            ("missing_component_state.pvsm", vector2, "Component", 1),
+            ("missing_component_direct_state.pvsm", vector2, "Component", 0),
+            ("magnitude_state.pvsm", vector3, "Magnitude", 1)):
+        ResetSession()
+        view, _ = new_render_layout((600, 600))
+        source = PVDReader(registrationName=os.path.basename(path), FileName=path)
+        rep = Show(source, view)
+        ColorBy(rep, ("POINTS", "V"))
+        rep.InterpolateScalarsBeforeMapping = interpolate
+        rep.SetScalarBarVisibility(view, True)
+        lut = GetColorTransferFunction("V")
+        lut.VectorMode = mode
+        lut.VectorComponent = 2
+        GetAnimationScene().PlayMode = "Snap To TimeSteps"
+        view.ResetCamera(False)
+        SaveState(os.path.join(out_dir, name))
+
+
+def make_same_name_state(out_dir):
+    """Three render views with one colorbar each, all of arrays named V. Views 1 and 3 use the
+    color map of the name V, view 2 a separate one. The source of view 3 also has point data
+    V = 1000, which is not shown."""
+    data = os.path.join(out_dir, "data_components")
+    first = make_component_series(data, "first", [
+        [(3 * k, 4 * k, 0), (6 * k, 8 * k, 0)] for k in (1, 2, 3)])
+    layout = CreateLayout("Layout #1")
+    layout.SplitHorizontal(0, 1 / 3)
+    layout.SplitHorizontal(2, 0.5)
+    layout.SetSize(1200, 400)
+
+    readers = [PVDReader(registrationName=os.path.basename(path), FileName=path)
+               for path in (first, os.path.join(data, "vector3.pvd"))]
+    points = Calculator(registrationName="CalculatorPoints", Input=readers[0])
+    points.ResultArrayName = "V"
+    points.Function = "1000"
+    cells = Calculator(registrationName="CalculatorCells", Input=points)
+    cells.AttributeType = "Cell Data"
+    cells.ResultArrayName = "V"
+    cells.Function = "7"
+
+    for hint, source, color, separate in ((1, readers[0], ("POINTS", "V"), False),
+                                          (5, readers[1], ("POINTS", "V", "Z"), True),
+                                          (6, cells, ("CELLS", "V"), False)):
+        view = CreateView("RenderView")
+        AssignViewToLayout(view=view, layout=layout, hint=hint)
+        rep = Show(source, view)
+        ColorBy(rep, color, separate)
+        rep.SetScalarBarVisibility(view, True)
+        view.ResetCamera(False)
+    GetAnimationScene().UpdateAnimationUsingDataTimeSteps()
+    SaveState(os.path.join(out_dir, "same_name_state.pvsm"))
+
+
 def make_shared_colorbar_state(out_dir):
     """Three render views with one colorbar each, in this order: point data ARRAY, point
     data 'W', and cell data named ARRAY (which shares the lookup table of the first)."""
@@ -362,6 +474,9 @@ def main():
     make_stats_chart_state(out_dir)
     ResetSession()
     make_blocks_chart_state(out_dir)
+    make_component_states(out_dir)
+    ResetSession()
+    make_same_name_state(out_dir)
     ResetSession()
     make_shared_colorbar_state(out_dir)
 

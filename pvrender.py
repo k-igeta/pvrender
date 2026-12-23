@@ -127,6 +127,8 @@ After loading, the readers feeding the rendered layout/view are checked:
     --cb-data-range-all N [N...]   Global min/max across all time steps (static).
     --cb-data-range-clamp N [N...] Per-frame range that tracks data each time step.
     --cb-data-range-grow N [N...]  Per-frame range that grows monotonically (never shrinks).
+    For a vector, the data ranges are those of the component the colorbar shows, or of the
+    magnitude.
 
     Modifiers:
     --cb-sym N [N...]              Symmetrize range around zero: [-A, +A] where
@@ -720,7 +722,8 @@ def apply_sym(lo, hi):
 
 def enumerate_colorbars(views):
     """
-    Return a list of colorbars (unique LUTs) visible across the given views.
+    Return a list of colorbars visible across the given views: one per array (name and
+    association) and LUT, so an array with a separate color map has a colorbar of its own.
 
     Ordered by view position in the layout, then by representation stacking
     order within each view. Each entry is a dict with keys:
@@ -745,7 +748,7 @@ def enumerate_colorbars(views):
                 continue
             if not visible or lut is None or not color_array or not color_array[1]:
                 continue
-            key = (color_array[1], color_array[0])
+            key = (color_array[1], color_array[0], lut.GetGlobalIDAsString())
             if key in seen:
                 continue
             seen.add(key)
@@ -803,6 +806,11 @@ def print_colorbars(colorbars):
             range_str = f"[{pts[0]:.6g}, {pts[-4]:.6g}]" if pts else "(unknown)"
         except Exception:
             range_str = "(unknown)"
+        first = next(j for j, other in enumerate(colorbars) if other['lut'] == cb['lut'])
+        if first < i:
+            range_str += f"  (color map of {first+1})"
+        elif _lut_name(cb['lut']).startswith('Separate_'):
+            range_str += "  (separate color map)"
         print(f"  {i+1:>3}  {cb['array_name']:<30}  {cb['field_assoc']:<8}  {range_str}")
 
 
@@ -823,9 +831,26 @@ def print_colormaps():
         print("".join(parts).rstrip())
 
 
+def _shown_component(lut, n_components, rep, field_assoc):
+    """The component by which rep, colored through lut, draws an array with n_components, for
+    GetComponentRange: -1 is the magnitude (for a scalar, its value). A lut keeps its selected
+    component also for an array that lacks it. ParaView 6.2 then draws the magnitude for point
+    data on surfaces, lines and points by default, otherwise the last component (checked by
+    rendering, except for volumes)."""
+    if n_components == 1 or lut.VectorMode != 'Component':
+        return -1
+    if lut.VectorComponent < n_components:
+        return lut.VectorComponent
+    magnitude = (field_assoc == 'POINTS' and rep.InterpolateScalarsBeforeMapping
+                 and not lut.InterpretValuesAsCategories
+                 and rep.Representation not in ('3D Glyphs', 'Point Gaussian', 'Slice', 'Volume'))
+    return -1 if magnitude else n_components - 1
+
+
 def _get_data_range_at_time(cb, views, t):
-    """Return (min, max) of cb's array at time t across all visible representations,
-    or None if no range could be found."""
+    """Return (min, max) of what cb shows of its array (a component or the magnitude) at
+    time t across all visible representations colored by that array through cb's LUT, or
+    None if no range could be found."""
     GetAnimationScene().TimeKeeper.Time = t
     lo, hi = float('inf'), float('-inf')
     array_name = cb['array_name']
@@ -842,9 +867,11 @@ def _get_data_range_at_time(cb, views, t):
                 if not rep.Visibility:
                     continue
                 color_array = rep.ColorArrayName
+                lut = rep.LookupTable
             except AttributeError:
                 continue
-            if not color_array or color_array[1] != array_name:
+            if (not color_array or color_array[1] != array_name
+                    or color_array[0] != field_assoc or lut != cb['lut']):
                 continue
             try:
                 source.UpdatePipeline(t)
@@ -856,7 +883,8 @@ def _get_data_range_at_time(cb, views, t):
                 else:
                     arr_info = None
                 if arr_info is not None:
-                    r = arr_info.GetComponentRange(-1)
+                    r = arr_info.GetComponentRange(_shown_component(
+                        cb['lut'], arr_info.GetNumberOfComponents(), rep, field_assoc))
                     lo = min(lo, r[0])
                     hi = max(hi, r[1])
             except Exception as e:
@@ -1090,6 +1118,28 @@ def _warn_unless_common_range(group, requested, per_frame, colorbars):
              f"log-scale color map and data <= 0")
 
 
+def _warn_color_map_reused(n, used, what='range'):
+    """Warn that colorbar n does not get its range, because colorbar used has the same LUT."""
+    warn(f"colorbar {n} uses the color map of colorbar {used}, which has only one range; the "
+         f"{what} of colorbar {n} is ignored")
+
+
+def _warn_replaced_static_ranges(requested, per_frame, shared, colorbars):
+    """Warn about static ranges that another colorbar with the same LUT replaces: one with a
+    per-frame range, or else the last static one. requested = {colorbar index: (min, max)} in
+    the order applied. LUTs of --cb-share groups (indices shared) are left to
+    _warn_unless_common_range."""
+    lut = {n: colorbars[n - 1]['lut'] for n in [*requested, *per_frame, *shared]}
+    group_luts = [lut[n] for n in shared]
+    for n in requested:
+        if lut[n] in group_luts:
+            continue
+        later = [m for m in sorted(per_frame) if lut[m] == lut[n]]
+        used = later[0] if later else [m for m in requested if lut[m] == lut[n]][-1]
+        if later or requested[used] != requested[n]:
+            _warn_color_map_reused(n, used)
+
+
 def apply_static_colorbar_limits(args, colorbars, views):
     """Apply --cb-range and --cb-data-range-all; --cb-share merges the latter per group."""
     sym = set(args.cb_sym)
@@ -1130,6 +1180,13 @@ def apply_static_colorbar_limits(args, colorbars, views):
     for group in groups:
         if group[0] in requested:
             _warn_unless_common_range(group, requested, per_frame, colorbars)
+    _warn_replaced_static_ranges(requested, per_frame, shared, colorbars)
+
+
+def _lut_name(lut):
+    """The name lut is registered under (a separate color map has a name of its own)."""
+    from paraview import servermanager
+    return servermanager.ProxyManager().GetProxyName('lookup_tables', lut)
 
 
 def precompute_dynamic_colorbar_ranges(args, colorbars, views, animation_scene, frame_times,
@@ -1138,7 +1195,8 @@ def precompute_dynamic_colorbar_ranges(args, colorbars, views, animation_scene, 
     Pre-compute per-frame LUT ranges for --cb-data-range-clamp and --cb-data-range-grow.
 
     Returns None if no dynamic colorbars are requested; otherwise a dict:
-        { array_name: [[t, lo, hi], ...] }   (one entry per frame, sorted by t)
+        { LUT registration name: [[t, lo, hi], ...] }   (one entry per frame, sorted by t)
+    Point and cell arrays with the same name use one LUT; the first colorbar's ranges win.
 
     at_time (a screenshot time outside frame_times): clamp uses only at_time, grow the
     frames before at_time and at_time, so the last entry is the range at at_time.
@@ -1151,7 +1209,8 @@ def precompute_dynamic_colorbar_ranges(args, colorbars, views, animation_scene, 
         return None
 
     saved_time = animation_scene.TimeKeeper.Time
-    ranges  = {}   # {array_name: [[t, lo, hi], ...]}
+    ranges  = {}   # {LUT registration name: [[t, lo, hi], ...]}
+    owners  = {}   # {LUT registration name: n of the colorbar its ranges are from}
     skipped = {}   # {n: number of frames without a range}
 
     for n in dynamic:
@@ -1159,6 +1218,11 @@ def precompute_dynamic_colorbar_ranges(args, colorbars, views, animation_scene, 
 
     for n in sorted(dynamic):
         cb = colorbars[n - 1]
+        lut_name = _lut_name(cb['lut'])
+        if lut_name in owners:
+            if at_time is None:   # the call for a screenshot time comes second
+                _warn_color_map_reused(n, owners[lut_name], 'per-frame range')
+            continue
         entries = []
         for t in _frames_up_to(frame_times, at_time, n in grow):
             r = _get_data_range_at_time(cb, views, t)
@@ -1171,12 +1235,13 @@ def precompute_dynamic_colorbar_ranges(args, colorbars, views, animation_scene, 
         if n in sym:
             entries = [[t, *apply_sym(lo, hi)] for t, lo, hi in entries]
         if entries:
-            ranges.setdefault(cb['array_name'], []).extend(entries)
+            ranges[lut_name] = entries
+            owners[lut_name] = n
 
     animation_scene.TimeKeeper.Time = saved_time
     for n in sorted(skipped):
         arr = colorbars[n - 1]['array_name']
-        if arr not in ranges:
+        if n not in owners.values():
             warn(f"colorbar {n}: no data range found for '{arr}'; range left as in state")
         else:
             warn(f"colorbar {n}: no data range found for '{arr}' in {skipped[n]} frame(s); "
@@ -1209,17 +1274,19 @@ def apply_dynamic_ranges_at_time(dynamic, t):
     """
     Apply the precomputed per-frame ranges at time t (nearest-time entry).
 
-    dynamic = {'colorbars': {array_name: [[t, lo, hi], ...]},
+    dynamic = {'colorbars': {LUT registration name: [[t, lo, hi], ...]},
                'plots': [{'view': registration name, 'axis': 'Left', 'log': bool,
                           'entries': [[t, lo, hi], ...]}, ...]}
 
     The source of this function is also embedded in the animation cue script
     (build_dynamic_cue), so it must be self-contained: no module-level names.
     """
-    from paraview.simple import FindView, GetColorTransferFunction
-    for array_name, entries in dynamic.get('colorbars', {}).items():
+    from paraview import servermanager
+    from paraview.simple import FindView
+    for lut_name, entries in dynamic.get('colorbars', {}).items():
         best = min(entries, key=lambda e: abs(e[0] - t))
-        GetColorTransferFunction(array_name).RescaleTransferFunction(best[1], best[2])
+        lut = servermanager.ProxyManager().GetProxy('lookup_tables', lut_name)
+        lut.RescaleTransferFunction(best[1], best[2])
     for plot in dynamic.get('plots', []):
         view = FindView(plot['view'])
         if view is None:

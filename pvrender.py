@@ -1,15 +1,15 @@
 """
 pvrender.py
 
-Render ParaView .pvsm state files from the command line using `pvpython` or `pvbatch`,
+Render ParaView state files (.pvsm or .py) from the command line using `pvpython` or `pvbatch`,
 with many customizable options.
 
 Documentation: https://github.com/k-igeta/pvrender
 
 # Usage
 
-    pvbatch  pvrender.py <statefile.pvsm> [options]
-    pvpython pvrender.py <statefile.pvsm> [options]
+    pvbatch  pvrender.py <statefile.pvsm|script.py> [options]
+    pvpython pvrender.py <statefile.pvsm|script.py> [options]
 
 Requires ParaView 6.1 or newer (tested with 6.1.0); older versions trigger a warning.
 The compatibility pin is intentional and is not bumped per release.
@@ -25,9 +25,14 @@ Loads a .pvsm state file, optionally remaps data file paths to a new location,
 then saves any combination of outputs (screenshot, animation, extracts, state file)
 or opens an interactive preview. Multiple outputs can be produced in a single run.
 
+A ParaView Python script (.py: a state saved as Python, a trace or a hand-written script)
+works the same way, with the same options. pvrender runs the script, so only use scripts you
+trust. Its own SaveScreenshot, SaveAnimation, SaveExtracts, SaveState and Interact calls are
+skipped with a warning. See the README for the differences from a .pvsm.
+
 ## Data path remapping
 
-.pvsm files contain hardcoded absolute data paths. These options redirect them:
+State files contain hardcoded absolute data paths. These options redirect them:
 
     -d, --datadir DIR              Remap all data files to DIR (matched by filename).
     -f, --filenames DICT           Explicit reader-to-file mapping as a Python dict string:
@@ -263,6 +268,9 @@ Specialized scientific:
     # Explicit reader-to-file mapping
     pvbatch pvrender.py scene.pvsm -f "{'reader.pvd': '/data/result.pvd'}" --si
 
+    # A state saved as Python, with data from a different directory
+    pvbatch pvrender.py scene.py -d /data/run_002/ --si
+
     # Discover available colorbars and colormaps
     pvbatch pvrender.py scene.pvsm --list-colorbars --list-colormaps
 
@@ -302,17 +310,18 @@ if paraview is not None:
     paraview.compatibility.minor = 1
 
     from paraview.simple import *
-    paraview.simple._DisableFirstRenderCameraReset()
 
 import ast
 import argparse
 import datetime
+import functools
 import inspect
 import json
 import math
 import os
 import re
 import sys
+import traceback
 import types
 import xml.etree.ElementTree as ET
 from os.path import abspath, dirname
@@ -625,6 +634,17 @@ def refresh_chart_representations(views, t):
             rep.SMProxy.UpdateVTKObjects()
 
 
+def update_colorbar_data_ranges(views, t):
+    """Update the Min/Max text of the colorbars in views to the data at time t. ParaView takes
+    it from the data before a render, so it can show the values of another time step."""
+    for view in views:
+        for rep in view.Representations:
+            if _rep_is_drawn(rep) and hasattr(rep.SMProxy, 'UpdateScalarBarRange'):
+                source, _ = _rep_source(rep)
+                source.UpdatePipeline(t)
+                rep.SMProxy.UpdateScalarBarRange(view.SMProxy, False)
+
+
 def find_readers(views):
     """
     Return every reader in the pipeline (a source with a FileName or FileNames property):
@@ -711,6 +731,98 @@ def check_readers(args, views, datadir):
         raise SystemExit("error: " + msg_missing)
     if outside:
         raise SystemExit("error: " + msg_outside)
+
+# ----------------------------------------------------------------
+# Python scripts as input
+# ----------------------------------------------------------------
+
+def locate_in_datadir(path, datadir):
+    """Return the file or folder that replaces path with --datadir, or None. Same choice as
+    ParaView's for a .pvsm: the file name, then longer and longer ends of path, all directly
+    below datadir."""
+    parts = [p for p in re.split(r'[\\/]', path) if p not in ('', '.', '..')]
+    for i in reversed(range(len(parts))):
+        candidate = '/'.join([datadir, *parts[i:]])
+        if os.path.exists(candidate):
+            return abspath(candidate)
+    return None
+
+
+def load_python_state(path, datadir, filenames, restrict):
+    """
+    Run a ParaView Python script (exported state, trace or hand-written) like LoadState loads
+    a .pvsm. Arguments as for LoadState.
+
+    The data files are redirected while the script runs, because an exported state fails when
+    a file is missing. The script's own output calls are skipped with a warning.
+    """
+    from paraview import servermanager
+    simple = paraview.simple
+    new_files = {item['name']: item['FileName'] for item in filenames or []}
+    mapped = set()
+
+    def redirect(value):
+        if isinstance(value, (list, tuple)):
+            return [redirect(v) for v in value]
+        if not datadir or not value:
+            return value
+        found = locate_in_datadir(value, datadir)
+        if found is None and restrict:
+            raise SystemExit(f"{value} not found in --datadir")
+        return found or value
+
+    def redirecting(create):
+        @functools.wraps(create)
+        def wrapper(*args, **kwargs):
+            # Also CaseFileName (EnSight), QFileName (PLOT3D), ..., unknown to find_readers
+            for key in kwargs:
+                if 'filename' in key.lower():
+                    kwargs[key] = redirect(kwargs[key])
+            name = kwargs.get('registrationName')
+            if name in new_files and 'FileName' in kwargs:
+                kwargs['FileName'] = new_files[name]
+                mapped.add(name)
+            return create(*args, **kwargs)
+        return wrapper
+
+    def skipped(name):
+        return lambda *args, **kwargs: warn(
+            f"{path}: {name}() is skipped; use the options of pvrender for output")
+
+    # Only sources: a writer's file must not be redirected into the data directory
+    patches = {name: redirecting(f) for name, f in vars(simple).items()
+               if getattr(f, '__paraview_create_object_module', None) is servermanager.sources}
+    open_data_file = simple.OpenDataFile
+    patches['OpenDataFile'] = lambda filename, **kwargs: open_data_file(
+        redirect(filename), **kwargs)
+    for name in ('SaveScreenshot', 'SaveAnimation', 'SaveExtracts', 'SaveState', 'Interact'):
+        patches[name] = skipped(name)
+
+    originals = {name: getattr(simple, name) for name in patches}
+    version = paraview.compatibility.major, paraview.compatibility.minor
+    vars(simple).update(patches)
+    try:
+        run_file(path, '__main__')
+    except SystemExit as e:
+        if e.code:
+            raise SystemExit(f"error: {path} stopped: {e.code}")
+    except Exception:
+        traceback.print_exc()
+        raise SystemExit(f"error: {path} failed; if its data files have moved, use --datadir "
+                         f"or --filenames")
+    finally:
+        vars(simple).update(originals)
+        paraview.compatibility.major, paraview.compatibility.minor = version
+
+    if set(new_files) - mapped:
+        raise SystemExit(f"error: --filenames: {path} creates no reader with a FileName named "
+                         f"{', '.join(map(repr, sorted(set(new_files) - mapped)))}")
+    for view in GetViews():
+        if GetLayout(view) is None:
+            AssignViewToLayout(view)
+    # Otherwise the time steps of programmable sources and filters are missing
+    for source in GetSources().values():
+        source.UpdatePipelineInformation()
 
 # ----------------------------------------------------------------
 # Colorbar helpers
@@ -2168,7 +2280,7 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser()
 
     # -- Positional --
-    parser.add_argument('statefile', help="State file to load (.pvsm)")
+    parser.add_argument('statefile', help="State file to load (.pvsm), or ParaView Python script (.py)")
 
     # -- Input --
     g_input = parser.add_argument_group('input')
@@ -2469,12 +2581,17 @@ def main(argv=None):
     datadir = abspath(args.datadir) if args.datadir else None
     filenames = parse_filenames(args.filenames) if args.filenames else None
 
-    LoadState(abspath(args.statefile),
-        data_directory=datadir,
-        filenames=filenames,
-        restrict_to_data_directory=args.restrict_to_datadir,
-    )
+    if args.statefile.lower().endswith('.py'):
+        load_python_state(abspath(args.statefile), datadir, filenames, args.restrict_to_datadir)
+    else:
+        LoadState(abspath(args.statefile),
+            data_directory=datadir,
+            filenames=filenames,
+            restrict_to_data_directory=args.restrict_to_datadir,
+        )
 
+    # Not earlier: a script gets the camera reset of its first Render(), as in pvpython
+    paraview.simple._DisableFirstRenderCameraReset()
     SetActiveSource(None)
 
     if args.list_layouts:
@@ -2667,6 +2784,7 @@ def main(argv=None):
                                   plot_specs, plots, rendered_views, cameras_before_fit)
         elif has_dynamic:
             apply_dynamic_ranges_at_time(dynamic, shot_time)
+        update_colorbar_data_ranges(rendered_views, shot_time)
 
         print("Saving screenshot to:", file_img)
 
@@ -2731,6 +2849,17 @@ def main(argv=None):
         )
 
 
+def run_file(path, name):
+    """Run the script path as the module name and return the module. It stays in sys.modules:
+    programmable filters of a script run as __main__ can use the script's names later."""
+    module = types.ModuleType(name)
+    module.__file__ = path
+    sys.modules[name] = module
+    with open(path, 'rb') as f:   # compile() handles the encoding and a BOM
+        exec(compile(f.read(), path, 'exec'), module.__dict__)
+    return module
+
+
 def run_as_module():
     """
     Run main() from a copy of this script loaded as the module 'pvrender'.
@@ -2740,12 +2869,7 @@ def run_as_module():
     max, min, sum) there, and a script's 'global' names can replace anything else. Functions
     of a module of its own don't see those names.
     """
-    module = types.ModuleType('pvrender')
-    module.__file__ = __file__
-    sys.modules[module.__name__] = module
-    with open(__file__, 'rb') as f:   # compile() handles the encoding and a BOM
-        exec(compile(f.read(), __file__, 'exec'), module.__dict__)
-    module.main()
+    run_file(__file__, 'pvrender').main()
 
 
 if __name__ == '__main__':

@@ -60,12 +60,16 @@ OUT_DIR is deleted and recreated. Everything is generated with paraview.simple
   programmable_state.pvsm  Sphere (radius 0.5) -> ProgrammableFilter with time steps
                        0, 1, 2 and a point array S = z (1 + t), colored by S with a scalar
                        bar; the ranges of S are +-0.5, +-1, +-1.5
+  radial_wave_state.py, blocks_chart_state.py, programmable_state.py  the states of the
+                       same name as ParaView exports them to Python; the first is the repo's
+                       test/radial_wave_state.pvsm with the data in test/data
 """
 
 import os
 import shutil
 import sys
 
+from paraview import smstate
 from paraview.simple import *
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -169,6 +173,12 @@ def make_data_variants(out_dir, adaptive):
     missing = os.path.join(out_dir, "data_missing_step")
     shutil.copytree(adaptive, missing)
     os.remove(os.path.join(missing, "radial_wave", "radial_wave_0_7.vtp"))
+
+
+def save_python_state(out_dir, name):
+    """Write the current state as ParaView's GUI saves it as a .py file."""
+    with open(os.path.join(out_dir, name), "w", encoding="utf-8") as f:
+        f.write(smstate.get_state())
 
 
 def new_render_layout(size):
@@ -326,6 +336,7 @@ def make_blocks_chart_state(out_dir):
         rep.BlockSelectors = selectors
         rep.SeriesVisibility = visible
     SaveState(os.path.join(out_dir, "blocks_chart_state.pvsm"))
+    save_python_state(out_dir, "blocks_chart_state.py")
 
 
 def make_component_series(out_dir, name, steps):
@@ -485,6 +496,7 @@ json = math = None
     view.ResetCamera(False)
     GetAnimationScene().UpdateAnimationUsingDataTimeSteps()
     SaveState(os.path.join(out_dir, "programmable_state.pvsm"))
+    save_python_state(out_dir, "programmable_state.py")
 
 
 def main():
@@ -522,6 +534,10 @@ def main():
     make_shared_colorbar_state(out_dir)
     ResetSession()
     make_programmable_state(out_dir)
+    ResetSession()
+    LoadState(os.path.join(HERE, "radial_wave_state.pvsm"), data_directory=DATA)
+    SetActiveSource(None)  # not one of the session before the reset
+    save_python_state(out_dir, "radial_wave_state.py")
 
 
 main()

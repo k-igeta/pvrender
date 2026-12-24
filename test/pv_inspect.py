@@ -31,15 +31,17 @@ def _colorbar_report(views):
     for cb in pvrender.enumerate_colorbars(views):
         lut = cb["lut"]
         pts = list(lut.RGBPoints)
-        titles = []
+        titles, data_ranges = [], []
         for view in views:
             for rep in view.Representations:
                 if (rep.GetXMLName() == "ScalarBarWidgetRepresentation"
                         and rep.LookupTable == lut):
                     titles.append(rep.Title)
+                    data_ranges.append([rep.DataRangeMin, rep.DataRangeMax])
         out.append({"array": cb["array_name"],
                     "range": [pts[0], pts[-4]],
-                    "titles": titles})
+                    "titles": titles,
+                    "data_ranges": data_ranges})
     return out
 
 

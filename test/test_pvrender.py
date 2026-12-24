@@ -136,6 +136,7 @@ def fixtures():
                  "missing_component_state.pvsm", "missing_component_direct_state.pvsm",
                  "magnitude_state.pvsm", "same_name_state.pvsm",
                  "shared_colorbar_state.pvsm", "programmable_state.pvsm",
+                 "radial_wave_state.py", "blocks_chart_state.py", "programmable_state.py",
                  os.path.join("data_big", "radial_wave.pvd"),
                  os.path.join("data_small", "radial_wave.pvd")):
         assert os.path.isfile(os.path.join(d, name)), r.stdout + r.stderr
@@ -1697,10 +1698,10 @@ class TestProgrammableFilter:
     where the fixture's script sets the global names json and math to None. These tests run
     pvrender.py itself: through pv_inspect.py it is not __main__."""
 
-    def _run(self, outdir, fixtures, *extra):
+    def _run(self, outdir, fixtures, *extra, state="programmable_state.pvsm"):
         out = os.path.join(outdir, "out")
         r = subprocess.run(
-            ["pvbatch", SCRIPT, os.path.join(fixtures, "programmable_state.pvsm"), "-o", out,
+            ["pvbatch", SCRIPT, os.path.join(fixtures, state), "-o", out,
              "--size", "200", "200"] + list(extra),
             capture_output=True, text=True, cwd=ROOT, timeout=600)
         assert r.returncode == 0, r.stderr
@@ -1711,9 +1712,10 @@ class TestProgrammableFilter:
         out = self._run(outdir, fixtures, "--si")
         assert png_size(out + ".png") == (200, 200)
 
-    def test_data_range_all_and_fit_camera(self, outdir, fixtures):
+    @pytest.mark.parametrize("state", ["programmable_state.pvsm", "programmable_state.py"])
+    def test_data_range_all_and_fit_camera(self, outdir, fixtures, state):
         out = self._run(outdir, fixtures, "--si", "--ss", "--fit-camera", "fit",
-                        "--cb-data-range-all", "1")
+                        "--cb-data-range-all", "1", state=state)
         assert os.path.isfile(out + ".png")
         luts = [p for p in ET.parse(out + ".pvsm").iter("Proxy")
                 if p.get("group") == "lookup_tables"]
@@ -2529,3 +2531,112 @@ class TestFontScaleIntegration:
         assert r.returncode == 0, r.stderr
         assert (rep["cameras"][0]["visible_sources"]
                 == TestNoStrayRepresentations.STATE_VISIBLE)
+
+
+# ----------------------------------------------------------------
+# Python scripts as input
+# ----------------------------------------------------------------
+
+@pytest.mark.parametrize("path, files, expected", [
+    ("C:/old/run/a.pvd", ["a.pvd", "run/a.pvd"], "a.pvd"),
+    ("C:\\old\\run\\a.pvd", ["run/a.pvd", "old/run/a.pvd"], "run/a.pvd"),
+    ("/old/run/a.pvd", ["old/run/a.pvd"], "old/run/a.pvd"),
+    ("/old/run/a.pvd", ["other/a.pvd"], None)])
+def test_locate_in_datadir(tmp_path, path, files, expected):
+    for name in files:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).touch()
+    found = pvrender.locate_in_datadir(path, str(tmp_path))
+    assert found == (expected and abspath(tmp_path / expected))
+
+
+@pytestmark_pvbatch
+@pytest.mark.integration
+class TestPythonState:
+    """A .py input gives what the .pvsm it was exported from gives."""
+
+    def _moved_state(self, outdir, fixtures):
+        """The exported radial wave state, with its data in a folder that doesn't exist."""
+        with open(os.path.join(fixtures, "radial_wave_state.py"), encoding="utf-8") as f:
+            script = f.read()
+        data = DATA.replace("\\", "/")
+        assert script.count(data) == 2
+        path = os.path.join(outdir, "moved.py")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(script.replace(data, "C:/nonexisting/data"))
+        return path
+
+    def test_same_as_pvsm(self, outdir, fixtures):
+        flags = ["--si", "--time", "5", "--size", "320", "--fit-camera", "fit",
+                 "--font-scale", "1.5", "--cb-data-range-all", "1",
+                 "--plot-data-range-all", "1", "y", "--plot-data-range-grow", "2", "y"]
+        r, expected = _inspect(*flags, outname=os.path.join(outdir, "pvsm"))
+        assert r.returncode == 0, r.stderr
+        r, rep = _inspect(*flags, outname=os.path.join(outdir, "py"),
+                          state=self._moved_state(outdir, fixtures))
+        assert r.returncode == 0, r.stderr
+        for report in (rep, expected):
+            # The Min/Max text of the colorbar, at --time (not the range over all times)
+            assert report["colorbars"][0]["data_ranges"] == [
+                pytest.approx([-0.999764, 0.999912], abs=1e-5)]
+            # Exported states lack the hidden representations: compare the sizes, not how many
+            report["fonts"] = {name: set(sizes) for name, sizes in report["fonts"].items()}
+        assert rep == expected
+
+    def test_block_selection_same_as_pvsm(self, outdir, fixtures):
+        reports = []
+        for ext in ("pvsm", "py"):
+            r, rep = _inspect("--si", "--size", "320", outname=os.path.join(outdir, ext),
+                              state=os.path.join(fixtures, "blocks_chart_state." + ext))
+            assert r.returncode == 0, r.stderr
+            reports.append(rep)
+        assert reports[0] == reports[1]
+
+    def test_filenames(self, outdir, fixtures):
+        files = {n: os.path.join(DATA, n) for n in ("radial_wave.pvd", "probe_points.csv")}
+        r, rep = _inspect("-f", repr(files), "--si", "--size", "320",
+                          outname=os.path.join(outdir, "out"),
+                          state=self._moved_state(outdir, fixtures), datadir=None)
+        assert r.returncode == 0, r.stderr
+        assert len(rep["timesteps"]) == 21
+
+    def test_fallback_outside_datadir_fails(self, outdir, fixtures):
+        # The template run's CSV still exists, so the script itself runs without an error
+        r, _ = _inspect("--si", "--size", "320", outname=os.path.join(outdir, "out"),
+                        state=os.path.join(fixtures, "radial_wave_state.py"),
+                        datadir=os.path.join(fixtures, "data_partial"))
+        assert r.returncode != 0
+        assert "outside --datadir" in r.stderr and "probe_points.csv" in r.stderr
+
+    def test_failing_script(self, outdir, fixtures):
+        r, _ = _inspect("--si", "--size", "320", outname=os.path.join(outdir, "out"),
+                        state=self._moved_state(outdir, fixtures), datadir=None)
+        assert r.returncode != 0
+        assert "error:" in r.stderr and "--datadir" in r.stderr
+
+    def test_handwritten_script(self, outdir):
+        # No layout, no camera, an old compatibility version, own output and exit
+        script, stray = os.path.join(outdir, "scene.py"), os.path.join(outdir, "stray.png")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write(f"""import sys
+import paraview
+paraview.compatibility.major = 5
+paraview.compatibility.minor = 11
+from paraview.simple import *
+
+def main():
+    view = CreateRenderView()
+    Show(Sphere(Radius=50), view)
+    Render()
+    SaveScreenshot({stray!r}, view)
+    sys.exit(0)
+
+if __name__ == "__main__":
+    main()
+""")
+        out = os.path.join(outdir, "out")
+        r, rep = _inspect("--si", "--size", "320", outname=out, state=script, datadir=None)
+        assert r.returncode == 0, r.stderr
+        assert "warning:" in r.stderr and "SaveScreenshot" in r.stderr
+        assert os.path.isfile(out + ".png") and not os.path.exists(stray)
+        assert rep["cameras"][0]["position"][2] > 100   # reset to the sphere by Render()

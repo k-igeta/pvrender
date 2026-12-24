@@ -1,6 +1,6 @@
 # pvrender.py
 
-Render ParaView .pvsm state files from the command line using `pvpython` or `pvbatch`,
+Render ParaView state files (.pvsm or .py) from the command line using `pvpython` or `pvbatch`,
 with many customizable options.
 
 Automate your scientific visualization workflow, without coding in ParaView's Python API.
@@ -8,7 +8,7 @@ Automate your scientific visualization workflow, without coding in ParaView's Py
 Designed to facilite rendering your ParaView state files on the command line and with
 AI agents. All you need is:
 
-- Your ParaView state file (`.pvsm`) created in the GUI
+- Your ParaView state file (`.pvsm`, or [`.py`](#python-scripts-as-input)) created in the GUI
 - A ParaView installation (optionally `.../ParaView-x.x.x/bin` available in your `PATH`)
 - This script (`pvrender.py`) in your project
 
@@ -23,12 +23,12 @@ data files, without clicking through the GUI to update paths or manually editing
 .pvsm/.py files. Furthermore, any modification to the .pvsm/.py files is lost when
 saving a new state after tweaking the visualization in the GUI.
 
-**`pvrender.py` is a scripting layer between .pvsm state files and ParaView's Python
+**`pvrender.py` is a scripting layer between ParaView state files and ParaView's Python
 interpreters `pvpython`/`pvbatch`, with options to change data paths, save screenshots,
 animations and extracts, or save a new .pvsm file with relocated paths.**
 
 It allows you to keep tweaking your visualization in the GUI without knowledge of the
-ParaView Python API. Simply save your state as a .pvsm file and `pvrender.py` allows you
+ParaView Python API. Simply save your state as a .pvsm or .py file and `pvrender.py` allows you
 to render it with different data files or on another computer. All from the command line,
 without modifying files manually or writing Python code.
 
@@ -48,8 +48,8 @@ compatibility layer.
 ## Usage
 
 ```
-pvpython pvrender.py <statefile.pvsm> [options]
-pvbatch  pvrender.py <statefile.pvsm> [options]
+pvpython pvrender.py <statefile.pvsm|script.py> [options]
+pvbatch  pvrender.py <statefile.pvsm|script.py> [options]
 ```
 
 Use `pvpython` for interactive use before saving outputs (`--interact`). For non-interactive
@@ -93,6 +93,11 @@ pvpython pvrender.py scene.pvsm --save-image --suffix
 **Save a screenshot with data in a different directory:**
 ```bash
 pvpython pvrender.py scene.pvsm -d /data/run_002/ --save-image
+```
+
+**The same with a state saved as Python:**
+```bash
+pvpython pvrender.py scene.py -d /data/run_002/ --save-image
 ```
 
 **Map a specific reader to a new file path:**
@@ -208,7 +213,7 @@ pvpython pvrender.py scene.pvsm --cb-data-range-grow 1 2 --cb-sym 1 2 --save-ani
 
 | Option | Description |
 |---|---|
-| `statefile` | Path to the `.pvsm` state file to load (required) |
+| `statefile` | Path to the `.pvsm` state file or [`.py` script](#python-scripts-as-input) to load (required) |
 | `-d`, `--datadir DIR` | Redirect all data file paths to a new directory (matched by filename) |
 | `--restrict-to-datadir` | Only load files found inside `--datadir`; fail on missing files |
 | `-f`, `--filenames DICT` | Explicitly map reader names to new file paths: `"{'reader.pvd': 'path/to/file.pvd'}"` |
@@ -231,6 +236,29 @@ After loading, pvrender checks the readers that feed the rendered layout or view
   inside). Use `--keep-path READER` for files that intentionally live elsewhere.
 - With `--filenames`, readers you did not map are not an error; only the existence check
   applies.
+
+#### Python scripts as input
+
+A ParaView Python script works like a `.pvsm`, with the same options: a state saved as `.py` in
+the GUI, a trace, or a hand-written script. pvrender runs the script, so only use scripts you
+trust. `--save-state` still writes a `.pvsm`, so it also converts a script.
+
+Differences from a `.pvsm`:
+
+- `SaveScreenshot`, `SaveAnimation`, `SaveExtracts`, `SaveState` and `Interact` calls in the
+  script are skipped with a warning. Other code runs, including `SaveData`.
+- `--datadir` and `--filenames` replace file names passed when a reader is created, e.g.
+  `PVDReader(registrationName='a.pvd', FileName='...')`, as in every exported state.
+  `--datadir` also applies to `OpenDataFile`. A file name assigned later is not replaced.
+- ParaView leaves some settings out of a state saved as Python, e.g. the size of a time step
+  progress bar. `pvpython scene.py` shows the same difference.
+- What the script computes, such as `ResetCamera()` or a color range from the data, comes from
+  the redirected data.
+- If the script itself fails because a data file is missing, `--allow-missing-data` doesn't help.
+- For animations, a hand-written script needs
+  `GetAnimationScene().UpdateAnimationUsingDataTimeSteps()`; without it, ParaView's animation
+  has a single frame. Exported states contain their animation settings.
+- The script's folder is not on the Python path, and `sys.argv` holds the arguments of pvrender.
 
 ### Output
 

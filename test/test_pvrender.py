@@ -1811,7 +1811,8 @@ class TestFitCameraIntegration:
         r, rep = _inspect("--size", "320", outname=os.path.join(outdir, "default"), **flags)
         assert r.returncode == 0, r.stderr
         default = rep["cameras"][0]
-        assert not default["parallel"] and default["parallel_scale"] == 0.3
+        assert not default["parallel"] and default["drawn_parallel"]
+        assert default["parallel_scale"] == 0.3
         r, rep = _inspect("--fit-camera", mode, "--size", "320",
                           outname=os.path.join(outdir, "out"), **flags)
         assert r.returncode == 0, r.stderr

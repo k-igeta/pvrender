@@ -111,6 +111,7 @@ def _camera_report(views):
             "view_up": list(view.CameraViewUp),
             "view_angle": float(view.CameraViewAngle),
             "parallel": bool(view.CameraParallelProjection),
+            "drawn_parallel": bool(view.GetActiveCamera().GetParallelProjection()),
             "parallel_scale": float(view.CameraParallelScale),
             "visible_sources": _visible_sources(view),
         })

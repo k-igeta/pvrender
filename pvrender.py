@@ -2743,7 +2743,7 @@ def run_as_module():
     module = types.ModuleType('pvrender')
     module.__file__ = __file__
     sys.modules[module.__name__] = module
-    with open(__file__, encoding='utf-8') as f:
+    with open(__file__, 'rb') as f:   # compile() handles the encoding and a BOM
         exec(compile(f.read(), __file__, 'exec'), module.__dict__)
     module.main()
 

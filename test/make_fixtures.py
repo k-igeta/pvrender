@@ -460,7 +460,8 @@ def make_shared_colorbar_state(out_dir):
 
 def make_programmable_state(out_dir):
     """A ProgrammableFilter with several time steps. ParaView runs its scripts in __main__,
-    where they replace builtins like max by functions of the same name."""
+    where they replace builtins like max by functions of the same name. The script also
+    replaces two names pvrender uses, as any 'global' name of a script could."""
     view, _ = new_render_layout((300, 300))
     source = ProgrammableFilter(registrationName="Programmable", Input=Sphere())
     source.RequestInformationScript = """
@@ -475,6 +476,8 @@ info = self.GetOutputInformation(0)
 t = info.Get(sddp.UPDATE_TIME_STEP()) if info.Has(sddp.UPDATE_TIME_STEP()) else 0.0
 output.ShallowCopy(inputs[0].VTKObject)
 output.PointData.append(inputs[0].Points[:, 2] * (1 + t), "S")
+global json, math
+json = math = None
 """
     rep = Show(source, view)
     ColorBy(rep, ("POINTS", "S"))

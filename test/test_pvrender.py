@@ -150,6 +150,17 @@ def test_pvrender_imports_without_paraview():
     assert pvrender.paraview is None
 
 
+def test_script_with_bom_starts(tmp_path):
+    # Some Windows editors save UTF-8 with a byte order mark
+    script = tmp_path / "pvrender.py"
+    with open(SCRIPT, "rb") as f:
+        script.write_bytes(b"\xef\xbb\xbf" + f.read())
+    r = subprocess.run([sys.executable, str(script), "--help"],
+                       capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stderr
+    assert "usage:" in r.stdout
+
+
 class TestEstimateMp4Bitrate:
 
     def test_1080p_typical(self):
@@ -1682,8 +1693,9 @@ class TestSequenceScene:
 @pytest.mark.integration
 class TestProgrammableFilter:
     """ParaView runs the scripts of programmable filters in __main__, where they replace the
-    builtins abs, all, any, divmod, max, min and sum by functions of the same name. These
-    tests run pvrender.py itself: through pv_inspect.py it is not __main__."""
+    builtins abs, all, any, divmod, max, min and sum by functions of the same name, and
+    where the fixture's script sets the global names json and math to None. These tests run
+    pvrender.py itself: through pv_inspect.py it is not __main__."""
 
     def _run(self, outdir, fixtures, *extra):
         out = os.path.join(outdir, "out")

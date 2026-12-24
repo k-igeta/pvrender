@@ -25,6 +25,8 @@ OUT_DIR is deleted and recreated. Everything is generated with paraview.simple
                        no time steps; layout 600 x 900
   scaled_rep_state.pvsm  like static_state.pvsm, with the representation's
                        Scale = [2, 1, 1]
+  view_2d_state.pvsm   like static_state.pvsm, with the view in InteractionMode '2D',
+                       CameraParallelProjection 0 and CameraParallelScale 0.3 (data cut off)
   sequence_state.pvsm  like static_state.pvsm (static data, no time steps), with the
                        animation scene in PlayMode 'Sequence', StartTime 0, EndTime 1,
                        NumberOfFrames 10
@@ -204,7 +206,8 @@ def make_interp_states(out_dir, adaptive):
     SaveState(os.path.join(out_dir, "interp_state_unsuppressed.pvsm"))
 
 
-def make_static_state(out_dir, name="static_state.pvsm", scale=None, sequence_frames=None):
+def make_static_state(out_dir, name="static_state.pvsm", scale=None, sequence_frames=None,
+                      parallel_scale_2d=None):
     view, _ = new_render_layout((600, 900))
     reader = XMLPolyDataReader(
         registrationName="radial_wave_0_5.vtp",
@@ -217,6 +220,10 @@ def make_static_state(out_dir, name="static_state.pvsm", scale=None, sequence_fr
     if scale is not None:
         rep.Scale = scale
     view.ResetCamera(False)
+    if parallel_scale_2d is not None:
+        view.InteractionMode = "2D"  # drawn in parallel projection
+        view.CameraParallelProjection = 0
+        view.CameraParallelScale = parallel_scale_2d
     if sequence_frames is not None:
         scene = GetAnimationScene()
         scene.PlayMode = "Sequence"
@@ -464,6 +471,8 @@ def main():
     make_static_state(out_dir)
     ResetSession()
     make_static_state(out_dir, "scaled_rep_state.pvsm", scale=[2, 1, 1])
+    ResetSession()
+    make_static_state(out_dir, "view_2d_state.pvsm", parallel_scale_2d=0.3)
     ResetSession()
     make_static_state(out_dir, "sequence_state.pvsm", sequence_frames=10)
     ResetSession()

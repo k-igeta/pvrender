@@ -209,3 +209,7 @@ __marimo__/
 **/output/
 
 .claude/*.local.*
+
+# Plan, spec, and design documents written by agent workflows
+docs/superpowers/
+.superpowers/

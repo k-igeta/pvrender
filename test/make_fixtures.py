@@ -57,6 +57,9 @@ OUT_DIR is deleted and recreated. Everything is generated with paraview.simple
                        (test/data) colored by z-Displacement [m]; a Calculator's point
                        array W = 3 z + 1; a Calculator's cell array named like the first
                        one, constant 10, so colorbars 1 and 3 use one lookup table
+  programmable_state.pvsm  Sphere (radius 0.5) -> ProgrammableFilter with time steps
+                       0, 1, 2 and a point array S = z (1 + t), colored by S with a scalar
+                       bar; the ranges of S are +-0.5, +-1, +-1.5
 """
 
 import os
@@ -455,6 +458,35 @@ def make_shared_colorbar_state(out_dir):
     SaveState(os.path.join(out_dir, "shared_colorbar_state.pvsm"))
 
 
+def make_programmable_state(out_dir):
+    """A ProgrammableFilter with several time steps. ParaView runs its scripts in __main__,
+    where they replace builtins like max by functions of the same name. The script also
+    replaces two names pvrender uses, as any 'global' name of a script could."""
+    view, _ = new_render_layout((300, 300))
+    source = ProgrammableFilter(registrationName="Programmable", Input=Sphere())
+    source.RequestInformationScript = """
+from vtkmodules.vtkCommonExecutionModel import vtkStreamingDemandDrivenPipeline as sddp
+info = self.GetOutputInformation(0)
+info.Set(sddp.TIME_STEPS(), [0.0, 1.0, 2.0], 3)
+info.Set(sddp.TIME_RANGE(), [0.0, 2.0], 2)
+"""
+    source.Script = """
+from vtkmodules.vtkCommonExecutionModel import vtkStreamingDemandDrivenPipeline as sddp
+info = self.GetOutputInformation(0)
+t = info.Get(sddp.UPDATE_TIME_STEP()) if info.Has(sddp.UPDATE_TIME_STEP()) else 0.0
+output.ShallowCopy(inputs[0].VTKObject)
+output.PointData.append(inputs[0].Points[:, 2] * (1 + t), "S")
+global json, math
+json = math = None
+"""
+    rep = Show(source, view)
+    ColorBy(rep, ("POINTS", "S"))
+    rep.SetScalarBarVisibility(view, True)
+    view.ResetCamera(False)
+    GetAnimationScene().UpdateAnimationUsingDataTimeSteps()
+    SaveState(os.path.join(out_dir, "programmable_state.pvsm"))
+
+
 def main():
     out_dir = os.path.abspath(sys.argv[1])
     if os.path.exists(out_dir):
@@ -488,6 +520,8 @@ def main():
     make_same_name_state(out_dir)
     ResetSession()
     make_shared_colorbar_state(out_dir)
+    ResetSession()
+    make_programmable_state(out_dir)
 
 
 main()

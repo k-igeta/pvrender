@@ -29,6 +29,7 @@ import os
 import struct
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 import pytest
 from os.path import abspath
 from types import SimpleNamespace
@@ -134,7 +135,7 @@ def fixtures():
                  "component_state.pvsm", "scalar_component_state.pvsm",
                  "missing_component_state.pvsm", "missing_component_direct_state.pvsm",
                  "magnitude_state.pvsm", "same_name_state.pvsm",
-                 "shared_colorbar_state.pvsm",
+                 "shared_colorbar_state.pvsm", "programmable_state.pvsm",
                  os.path.join("data_big", "radial_wave.pvd"),
                  os.path.join("data_small", "radial_wave.pvd")):
         assert os.path.isfile(os.path.join(d, name)), r.stdout + r.stderr
@@ -147,6 +148,17 @@ def fixtures():
 
 def test_pvrender_imports_without_paraview():
     assert pvrender.paraview is None
+
+
+def test_script_with_bom_starts(tmp_path):
+    # Some Windows editors save UTF-8 with a byte order mark
+    script = tmp_path / "pvrender.py"
+    with open(SCRIPT, "rb") as f:
+        script.write_bytes(b"\xef\xbb\xbf" + f.read())
+    r = subprocess.run([sys.executable, str(script), "--help"],
+                       capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stderr
+    assert "usage:" in r.stdout
 
 
 class TestEstimateMp4Bitrate:
@@ -1675,6 +1687,46 @@ class TestSequenceScene:
         assert r.returncode == 0, r.stderr
         assert pngs and pngs[0] == "out.0002.png", pngs
         assert set(pngs) <= {f"out.{i:04d}.png" for i in range(2, 6)}, pngs
+
+
+@pytestmark_pvbatch
+@pytest.mark.integration
+class TestProgrammableFilter:
+    """ParaView runs the scripts of programmable filters in __main__, where they replace the
+    builtins abs, all, any, divmod, max, min and sum by functions of the same name, and
+    where the fixture's script sets the global names json and math to None. These tests run
+    pvrender.py itself: through pv_inspect.py it is not __main__."""
+
+    def _run(self, outdir, fixtures, *extra):
+        out = os.path.join(outdir, "out")
+        r = subprocess.run(
+            ["pvbatch", SCRIPT, os.path.join(fixtures, "programmable_state.pvsm"), "-o", out,
+             "--size", "200", "200"] + list(extra),
+            capture_output=True, text=True, cwd=ROOT, timeout=600)
+        assert r.returncode == 0, r.stderr
+        assert "Traceback" not in r.stderr   # an animation cue that fails keeps exit code 0
+        return out
+
+    def test_save_image(self, outdir, fixtures):
+        out = self._run(outdir, fixtures, "--si")
+        assert png_size(out + ".png") == (200, 200)
+
+    def test_data_range_all_and_fit_camera(self, outdir, fixtures):
+        out = self._run(outdir, fixtures, "--si", "--ss", "--fit-camera", "fit",
+                        "--cb-data-range-all", "1")
+        assert os.path.isfile(out + ".png")
+        luts = [p for p in ET.parse(out + ".pvsm").iter("Proxy")
+                if p.get("group") == "lookup_tables"]
+        assert len(luts) == 1
+        points = [float(e.get("value")) for e in
+                  luts[0].findall("Property[@name='RGBPoints']/Element")]
+        assert [points[0], points[-4]] == pytest.approx([-1.5, 1.5])
+
+    @pytest.mark.parametrize("option", ["--cb-data-range-clamp", "--cb-data-range-grow"])
+    def test_animation_with_per_frame_range(self, outdir, fixtures, option):
+        self._run(outdir, fixtures, "--sa", "--animation-format", "png", option, "1")
+        pngs = sorted(f for f in os.listdir(outdir) if f.endswith(".png"))
+        assert pngs == [f"out.{i:04d}.png" for i in range(3)]
 
 
 @pytestmark_pvbatch

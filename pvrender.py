@@ -313,6 +313,7 @@ import math
 import os
 import re
 import sys
+import types
 import xml.etree.ElementTree as ET
 from os.path import abspath, dirname
 
@@ -2730,5 +2731,22 @@ def main(argv=None):
         )
 
 
+def run_as_module():
+    """
+    Run main() from a copy of this script loaded as the module 'pvrender'.
+
+    ParaView runs the scripts of programmable sources and filters in the __main__ namespace,
+    after 'from numpy import *' and the like. That replaces builtins (abs, all, any, divmod,
+    max, min, sum) there, and a script's 'global' names can replace anything else. Functions
+    of a module of its own don't see those names.
+    """
+    module = types.ModuleType('pvrender')
+    module.__file__ = __file__
+    sys.modules[module.__name__] = module
+    with open(__file__, 'rb') as f:   # compile() handles the encoding and a BOM
+        exec(compile(f.read(), __file__, 'exec'), module.__dict__)
+    module.main()
+
+
 if __name__ == '__main__':
-    main()
+    run_as_module()

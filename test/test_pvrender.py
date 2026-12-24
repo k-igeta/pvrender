@@ -128,7 +128,7 @@ def fixtures():
                        capture_output=True, text=True, cwd=ROOT, timeout=600)
     assert r.returncode == 0, r.stdout + r.stderr
     for name in ("interp_state.pvsm", "interp_state_unsuppressed.pvsm", "static_state.pvsm",
-                 "scaled_rep_state.pvsm", "sequence_state.pvsm", "right_axis_state.pvsm",
+                 "scaled_rep_state.pvsm", "view_2d_state.pvsm", "sequence_state.pvsm", "right_axis_state.pvsm",
                  "stats_chart_state.pvsm",
                  "blocks_chart_state.pvsm",
                  "component_state.pvsm", "scalar_component_state.pvsm",
@@ -1802,6 +1802,24 @@ class TestFitCameraIntegration:
         assert r.returncode == 0, r.stderr
         assert os.path.isfile(out + ".png")
         assert "warning:" not in r.stderr
+
+    @pytest.mark.parametrize("mode", ["fit", "out"])
+    def test_fit_2d_view(self, outdir, fixtures, mode):
+        # A view in 2D interaction mode is drawn in parallel projection although its
+        # CameraParallelProjection is 0: the fit must widen the parallel scale.
+        flags = dict(state=os.path.join(fixtures, "view_2d_state.pvsm"), datadir=None)
+        r, rep = _inspect("--size", "320", outname=os.path.join(outdir, "default"), **flags)
+        assert r.returncode == 0, r.stderr
+        default = rep["cameras"][0]
+        assert not default["parallel"] and default["parallel_scale"] == 0.3
+        r, rep = _inspect("--fit-camera", mode, "--size", "320",
+                          outname=os.path.join(outdir, "out"), **flags)
+        assert r.returncode == 0, r.stderr
+        cam = rep["cameras"][0]
+        # Portrait view, so the width decides: x half-extent 0.5, 5 % margin on each side
+        w, h = rep["layout_size"]
+        assert cam["parallel_scale"] == pytest.approx(0.5 / (w / h * 0.9), rel=0.01)
+        assert self._dist(cam) == pytest.approx(self._dist(default))
 
     def test_fit_scaled_rep_warns(self, outdir, fixtures):
         # Review Focus 1: the representation's Scale is [2, 1, 1]; the fit uses the data

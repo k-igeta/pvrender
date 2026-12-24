@@ -81,7 +81,8 @@ After loading, the readers feeding the rendered layout/view are checked:
                                    (bounds over the frame window, computed once; the view
                                    direction is kept). fit: center on the data and move in or
                                    out until it just fits. out: only move out (or widen a
-                                   parallel projection) when the data doesn't fit; otherwise
+                                   parallel projection, which a view in 2D interaction mode
+                                   always has) when the data doesn't fit; otherwise
                                    the state's camera is kept exactly. Warns when a
                                    representation has a Translation/Scale/Orientation (the fit
                                    uses the data bounds) or a view shows nothing. Only the
@@ -2061,8 +2062,10 @@ def apply_camera_fit(views, frame_times, mode, margin_pct):
         position = list(view.CameraPosition)
         focal_point = list(view.CameraFocalPoint)
         parallel_scale = float(view.CameraParallelScale)
+        # ParaView draws a 2D view in parallel projection, also with CameraParallelProjection 0
+        parallel = bool(view.CameraParallelProjection) or view.InteractionMode == '2D'
         cam = fit_camera(position, focal_point, list(view.CameraViewUp),
-                         float(view.CameraViewAngle), bool(view.CameraParallelProjection),
+                         float(view.CameraViewAngle), parallel,
                          parallel_scale, w / h, bounds, margin_pct, mode)
         if (cam['position'] == position and cam['focal_point'] == focal_point
                 and cam['parallel_scale'] == parallel_scale):

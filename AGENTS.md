@@ -26,7 +26,7 @@ into other projects without this repository and used by engineers and AI agents.
 ## Tests
 
 - Unit tests, a few seconds: `python -m pytest -m "not integration"`
-- Full suite, about 35 minutes, requires pvbatch on the PATH: `python -m pytest`
+- Full suite, about 20 minutes, requires pvbatch on the PATH: `python -m pytest`
 - Run the full suite after changes to the code of pvrender.py. For documentation, the unit tests
   are sufficient.
 - Add a test that fails without the change for every fix and new option.

@@ -1,322 +1,400 @@
-"""
-pvrender.py
+r"""
+pvrender.py - render ParaView state files from the command line
 
-Render ParaView state files (.pvsm or .py) from the command line using `pvpython` or `pvbatch`,
-with many customizable options.
+Loads a ParaView state file (.pvsm) or a ParaView Python script (.py), optionally with other data
+files, and saves screenshots, animations, extracts or a new state file. Requires only ParaView 6.1
+or newer. `python pvrender.py --help` prints this manual.
 
-Documentation: https://github.com/k-igeta/pvrender
-
-# Usage
+USAGE
 
     pvbatch  pvrender.py <statefile.pvsm|script.py> [options]
     pvpython pvrender.py <statefile.pvsm|script.py> [options]
 
-Requires ParaView 6.1 or newer (tested with 6.1.0); older versions trigger a warning.
-The compatibility pin is intentional and is not bumped per release.
+Use pvbatch for rendering offscreen (requires no display). Use pvpython only for --interact.
+Both are in the bin directory of the ParaView installation.
 
-IMPORTANT: This script must be run with `pvbatch` or `pvpython` from a ParaView
-installation — NOT with a regular `python` interpreter. Use `pvbatch` for headless/
-offscreen rendering (servers, CI). Use `pvpython` for interactive use; add
-`--force-offscreen-rendering` before the script name to suppress the render window.
+CONVENTIONS
 
-## What it does
+- Files are saved only with an output option (--si, --sa, --se, --ss). The --list-* options do not
+  end the run. All of them, including --list-colormaps, require a state file.
+- Errors are reported on stderr and end the run with a non-zero exit code. Warnings
+  ("warning: ...") are reported on stderr and do not change the exit code.
+- Output files for -o NAME: NAME.png (--si), NAME.mp4 (--sa), NAME.0000.png, NAME.0001.png, ...
+  (--sa with an image format, numbered by frame), NAME_extracts/ (--se), NAME.pvsm (--ss).
+  Existing files are overwritten, except the loaded state file. Missing directories are created.
+- The --list-* options print the indices of layouts, views, colorbars and plots, starting at 1.
+  Frame numbers start at 0.
+- Colorbars and plots are numbered within the rendered views. Specify the same --layout and --view
+  with --list-* as for rendering.
+- "All frames" are the frames selected by the --frame-* options, also without --sa. Default: every
+  frame of the animation (in the mode "Snap To TimeSteps": every data time step). For a screenshot
+  at a --time that is not one of these frames, this time is included.
+- Repeatable options are specified once per item: --cb-range 1 0 5 --cb-range 2 0 9
+- Options with a list of values end at the next option; specify the state file first.
+- Enclose names and titles in double quotes, valid in bash, cmd and PowerShell. The examples use
+  the line continuation \ of bash; the equivalent is ^ in cmd and a backtick in PowerShell.
 
-Loads a .pvsm state file, optionally remaps data file paths to a new location,
-then saves any combination of outputs (screenshot, animation, extracts, state file)
-or opens an interactive preview. Multiple outputs can be produced in a single run.
+OPTIONS
 
-A ParaView Python script (.py: a state saved as Python, a trace or a hand-written script)
-works the same way, with the same options. pvrender runs the script, so only use scripts you
-trust. Its own SaveScreenshot, SaveAnimation, SaveExtracts, SaveState and Interact calls are
-skipped with a warning. See the README for the differences from a .pvsm.
+Data files
 
-## Data path remapping
+    -d, --datadir DIR          Load the data files from DIR, matched by file name.
+    --restrict-to-datadir      Python scripts: error if any reader file is not found in
+                               --datadir. No effect on .pvsm files (ParaView 6.2).
+    -f, --filenames DICT       Map readers (see --list-readers) to files. Not with --datadir:
+                               "{'reader.pvd': '/path/to/file.pvd'}"
+    --keep-path READER         Allow this reader to read a file outside --datadir, e.g. shared
+                               reference data. The file must exist. Repeatable.
+    --allow-missing-data       Warning instead of error for data files missing or outside --datadir.
+    --list-readers             Print the readers: index, name, used in the rendered views, paths.
 
-State files contain hardcoded absolute data paths. These options redirect them:
+Outputs
 
-    -d, --datadir DIR              Remap all data files to DIR (matched by filename).
-    -f, --filenames DICT           Explicit reader-to-file mapping as a Python dict string:
-                                   "{'ReaderName.pvd': '/new/path/to/file.pvd'}"
-    --restrict-to-datadir          Only load files found inside --datadir; fail on missing.
-    --list-readers                 Print every reader (index, name, used, path), then continue.
-    --keep-path READER             Allow reader READER (see --list-readers) to stay outside
-                                   --datadir, e.g. a shared reference file. Its file must
-                                   still exist. Repeatable; an unknown name is an error.
-    --allow-missing-data           Warn instead of failing on the two checks below.
+    --save-image, --si         Save a screenshot.
+    --save-animation, --sa     Save an animation.
+    --save-extracts, --se      Save the extracts configured in the state.
+    --save-state, --ss         Save a .pvsm with the selected layout, the current data paths and
+                               the applied options, except per-frame ranges.
+    -i, --interact             Open the rendered views before saving, one at a time; q continues.
+    -o, --outputname NAME      Output path without extension (default: rendered).
+    --suffix                   Append the local date and time to NAME: _YYYYMMDD_HHMMSS.
 
-    -d and --filenames are mutually exclusive.
+Layout, view and time
 
-After loading, the readers feeding the rendered layout/view are checked:
+    --layout INDEX|NAME        Layout to render (default: 1).
+    --view INDEX               View of the layout to render (default: 0, all views).
+    --time T                   Time of --save-image, --interact and --save-state (default:
+                               end time of the animation, not the time saved in the state).
+    --interp-interval DT       Set the Discrete Time Step Interval of all Temporal
+                               Interpolators, for evenly spaced time steps. 0: original steps.
+                               The --frame-* options refer to the new steps.
+    --list-layouts             Print the layouts: index, name, size.
+    --list-views               Print the views of the layout: index, type, size.
 
-    - Missing data: a reader's file, or a file listed in its .pvd, does not exist
-      -> error (reader name and path listed).
-    - Fallback to the template run: with -d DIR, ParaView keeps a reader's original path
-      when its file is not found under DIR, so a run folder missing a file would silently
-      render the template run's data. A reader still pointing outside DIR (any subfolder
-      counts as inside) -> error. Use --keep-path for files that live elsewhere on purpose.
-    - With --filenames, unmapped readers are not an error; only the existence check applies.
+Size and style
 
-## Output actions (combine freely)
+    --size N | W H             Layout size in pixels: longest side (preserves the aspect ratio)
+                               or width and height (default: 1920). A single --view has its
+                               share of the layout size. Text has a fixed size in pixels and
+                               occupies a larger fraction of a smaller image.
+    --image-resolution N | W H Resolution of screenshots and animations, if different from the
+                               size of the layout or view. The relative text size is preserved
+                               only at integer multiples of that size; otherwise text is larger.
+                               Axes grid labels are not scaled.
+    --font-scale F             Multiply all font sizes in the rendered views by F > 0, in
+                               addition to the scaling with --image-resolution.
+    --no-font-scaling          Do not scale fonts with --image-resolution.
+    --palette NAME             Color palette (background and foreground colors): gray (default),
+                               darkgray, neutralgray, lightgray, white, black, gradient.
+    --output-palette NAME      Color palette of screenshots and animations, if other than --palette.
+    --transparent-background   Transparent screenshot background, for formats that support it.
 
-    --save-image       (--si)      Save a screenshot (PNG by default).
-    --save-animation   (--sa)      Save an animation (MP4 by default).
-    --save-extracts    (--se)      Save pipeline extracts (configured in ParaView GUI).
-    --save-state       (--ss)      Save a .pvsm state file with current (remapped) paths.
-    --interact         (-i)        Open interactive preview window (press q to continue).
+Camera
 
-## Output path
+    --fit-camera fit|out       Fit the camera of each Render View to the bounds of the visible
+                               data. The view direction is preserved.
+                               fit: center on the bounds and fill the view up to the margin.
+                               out: move out only if the bounds do not fit within the margin.
+    --fit-margin PCT           Margin per side in percent of the view, 0 <= PCT < 50 (default: 5).
 
-    -o, --outputname NAME          Base path/name without extension (default: "rendered").
-                                   Directories are created automatically.
-    --suffix                       Append _YYYYMMDD_HHMMSS to prevent overwriting.
+Screenshots and animations
 
-## Layout, view, and timing
+    --image-format FMT         png (default), jpg, jpeg, bmp, tif, tiff, vtk.
+    --animation-format FMT     Video: mp4 (default), avi, ogv.
+                               Image sequence: png, jpg, jpeg, tif, tiff.
+    --framerate N              Frames per second (default: 30).
+    --frame-start N            First frame (default: 0).
+    --frame-end N              Last frame, inclusive (default: -1, the last one).
+    --frame-stride N           Step between frames (default: 1).
+    --bitrate N                Video bitrate in bits per second (default: 0, estimated).
+    --motion-factor F          Bits per pixel and frame for the bitrate estimate, from 0.05 for
+                               low motion to 0.2 for high motion (default: 0.1).
 
-    --layout INDEX|NAME            Layout by 1-based index or name (default: 1).
-    --view INDEX                   View within layout, 1-based. 0 = all views (default).
-    --time T                       Time step to render (default: last time step).
-    --interp-interval DT           Set the Discrete Time Step Interval of every Temporal
-                                   Interpolator, giving evenly spaced steps (0 = original
-                                   steps). Error if the state has none. Sources that still add
-                                   their own time steps trigger a warning (set "Ignore Time"
-                                   on them in ParaView). Frame indices count the new steps.
-    --size N | W H                 Layout size in pixels (default: 1920). One value sets the
-                                   longest side and preserves aspect ratio; two values set exact size.
-    --fit-camera fit|out           Fit the camera of each rendered 3D view to the visible data
-                                   (bounds over the frame window, computed once; the view
-                                   direction is kept). fit: center on the data and move in or
-                                   out until it just fits. out: only move out (or widen a
-                                   parallel projection, which a view in 2D interaction mode
-                                   always has) when the data doesn't fit; otherwise
-                                   the state's camera is kept exactly. Warns when a
-                                   representation has a Translation/Scale/Orientation (the fit
-                                   uses the data bounds) or a view shows nothing. Only the
-                                   data bounds are fitted, not annotations (colorbar, axes
-                                   grid labels, text): with a colorbar or axes grid shown,
-                                   use --fit-margin 10 to 20.
-    --fit-margin PCT              Margin on each side for --fit-camera, in percent of the
-                                   view size, 0 <= PCT < 50 (default: 5).
-    --font-scale F                 Multiply every font size in the rendered views by F > 0:
-                                   colorbar titles and labels, chart titles, axis titles and
-                                   labels, legends, text annotations, axes grids (default: the
-                                   sizes in the state). Proportional font scaling of saved
-                                   outputs still applies on top (see --no-font-scaling).
-    --palette NAME                 Background palette (default: gray).
-                                   Aliases: white, black, gray, darkgray, neutralgray,
-                                   lightgray, gradient.
+    The --frame-* options and --framerate also apply to --save-extracts.
 
-## Screenshot options
+Colorbars (N: index from --list-colorbars)
 
-    --image-format FMT             png (default), jpg, bmp, tif, tiff, vtk.
-    --image-resolution N | W H     Override output resolution (independent of --size). One value
-                                   sets the longest side; two values set exact size.
-    --output-palette NAME          Override palette for saved output only.
-    --transparent-background       Transparent background (if format supports it).
-    --no-font-scaling              Disable automatic font scaling for saved outputs.
+    --cb-range N MIN MAX       Fixed range. Repeatable.
+    --cb-data-range-all N ...  Data range over all time steps, regardless of --frame-*.
+    --cb-data-range-clamp N ...
+                               Per frame: data range of the frame.
+    --cb-data-range-grow N ... Per frame: data range from first to current frame.
+    --cb-sym N ...             Make a data range symmetric around zero: [-A, A] with
+                               A = max(|min|, |max|).
+    --cb-share N N ...         Set these colorbars to the union of their --cb-data-range-all
+                               ranges. Repeatable.
+    --cb-colormap N NAME       Colormap preset, case-insensitive. Repeatable.
+    --cb-discretize N STEPS    Divide the colormap into STEPS >= 2 uniform bands. Repeatable.
+    --cb-title N TEXT          Title; " " clears it. Repeatable.
+    --list-colorbars           Print the colorbars: index, array, association, current range.
+    --list-colormaps           Print the names of all colormap presets.
 
-## Animation options
+Plots (N: index from --list-plots; AXIS: x or bottom, y or left, right, top)
 
-    --animation-format FMT         mp4 (default), avi, png, jpg, ogv, tif.
-    --framerate N                  Frames per second (default: 30).
-    --frame-start N                Start frame, 0-based (default: 0).
-    --frame-end N                  End frame, 0-based, inclusive. -1 = last (default).
-    --frame-stride N               Frame stride (default: 1).
-    --bitrate N                    MP4 bitrate in bps (auto-estimated if 0 or omitted).
-    --motion-factor F              Factor for bitrate estimation (default: 0.1).
+    --plot-range N AXIS MIN MAX
+                               Fixed axis range. Repeatable.
+    --plot-data-range-all N AXIS
+                               Data range over all frames. Repeatable.
+    --plot-data-range-grow N AXIS
+                               Per frame: data range from first to current frame. Repeatable.
+    --plot-auto N AXIS         Automatic range; disables a custom range in the state. Repeatable.
+    --plot-sym N AXIS          Make a data range symmetric around zero. Repeatable.
+    --plot-log N AXIS on|off   Logarithmic axis. Repeatable.
+    --plot-title N TEXT        Plot title; " " clears it. Repeatable.
+    --plot-axis-title N AXIS TEXT
+                               Axis title; " " clears it. Repeatable.
+    --list-plots               Print the plots: index, type, title, axis settings.
 
-## Colorbar options
+NOTES
 
-    Colorbar index N is always 1-based. Use --list-colorbars to discover indices.
+Data files
+- A state contains absolute data paths. For a file that is not found in --datadir, ParaView
+  retains the original path, which can refer to the data of another run. This is an error, as are
+  missing files, including those listed in a .pvd. --keep-path exempts a reader from the
+  --datadir check.
+- Only readers used in the rendered views are checked. Readers not in --filenames keep their paths.
 
-    Range modes (mutually exclusive per colorbar index):
-    --cb-range N MIN MAX           Set a fixed range [MIN, MAX]. Repeatable.
-    --cb-data-range-all N [N...]   Global min/max across all time steps (static).
-    --cb-data-range-clamp N [N...] Per-frame range that tracks data each time step.
-    --cb-data-range-grow N [N...]  Per-frame range that grows monotonically (never shrinks).
-    For a vector, the data ranges are those of the component the colorbar shows, or of the
-    magnitude.
+Python scripts as input
+- The script is executed without sandboxing. Its SaveScreenshot, SaveAnimation, SaveExtracts,
+  SaveState and Interact calls are skipped with a warning.
+- --datadir and --filenames replace file names passed to the constructor of a reader, e.g.
+  PVDReader(registrationName='a.pvd', FileName='...'), not those assigned later. --datadir
+  also applies to OpenDataFile.
+- sys.argv contains the arguments of pvrender. The script directory is not added to sys.path.
+- A script that does not configure the animation must call
+  GetAnimationScene().UpdateAnimationUsingDataTimeSteps() to animate the data time steps.
 
-    Modifiers:
-    --cb-sym N [N...]              Symmetrize range around zero: [-A, +A] where
-                                   A = max(|min|, |max|). Requires a --cb-data-range-* flag
-                                   for the same index.
-    --cb-share N N [N...]          One common range for these colorbars: the union of their
-                                   --cb-data-range-all ranges. Repeatable. --cb-sym is
-                                   applied after the ranges are merged and must name all
-                                   colorbars of a group or none.
+Camera
+- --fit-camera uses the bounds over all frames; the camera is constant during an animation. To fit
+  a screenshot to one frame, use e.g. --frame-start 7 --frame-end 7 and the --time of that frame.
+- The bounds exclude colorbars, axes grids and text. Increase --fit-margin to reserve space for
+  them; recommended: 10 to 20.
+- Translation, Scale and Orientation of a representation are ignored, with a warning.
 
-    Appearance:
-    --cb-colormap N COLORMAP       Set colormap preset name (case-insensitive). Repeatable.
-    --cb-discretize N STEPS        Divide colormap into STEPS uniform bands (>= 2). Repeatable.
-    --cb-title N TEXT              Set the colorbar title. Repeatable. Pass " " (a single space)
-                                   to clear it; "" also works on shells that can pass it, but
-                                   not through pvbatch on Windows.
+Colorbar ranges
+- Each colorbar accepts one range option: --cb-range or one of --cb-data-range-*.
+- Data ranges are those of the component or magnitude that the colorbar shows.
+- --cb-sym requires a --cb-data-range-* option for the same colorbar. With --cb-share, it is
+  applied after the union and must be specified for all colorbars of the group or none.
+- Point data and cell data arrays with the same name are separate colorbars, but by default share
+  one colormap and thus one range (marked by --list-colorbars). If different ranges are specified,
+  a warning identifies the colorbar whose range is ignored.
 
-## Plot options
+Plot ranges
+- Each axis accepts one of --plot-range, --plot-data-range-all, --plot-data-range-grow and
+  --plot-auto. --plot-sym requires one of the two data range options for the same axis.
+- Data ranges cover the visible series on the axis, plus a margin of 5 % on each side.
+- On a logarithmic axis, --plot-range requires MIN > 0, and a data range with min <= 0 < max starts
+  at max / 1000, with a warning.
 
-    Plot index N is 1-based (chart views in layout order); use --list-plots to discover
-    them. AXIS is x|bottom, y|left, right or top (case-insensitive).
+Comparison of runs
+- Data ranges and --fit-camera depend on the data of each run. For images with identical ranges
+  and camera, use --cb-range, --plot-range and the camera of the state.
 
-    --list-plots                   Print plots (index, type, title, axis settings).
-    --plot-range N AXIS MIN MAX    Fix the axis range to [MIN, MAX]. Repeatable.
-    --plot-data-range-all N AXIS   Axis range = data range over all frames of the frame
-                                   window, applied once.
-    --plot-data-range-grow N AXIS  Per-frame range that grows to include each frame (never
-                                   shrinks); --save-image uses the frame at --time.
-    --plot-auto N AXIS             Automatic axis range (overrides a custom range in the state).
-    --plot-sym N AXIS              Symmetrize around zero; needs a --plot-data-range-* flag
-                                   for the same axis.
-    --plot-log N AXIS on|off       Logarithmic axis scale. A fixed range on a log axis needs
-                                   MIN > 0.
-    --plot-title N TEXT            Set the plot title.
-    --plot-axis-title N AXIS TEXT  Set an axis title.
+EXAMPLES
 
-    To clear a title (--plot-title, --plot-axis-title, --cb-title) pass a single space (" ");
-    an empty string "" also works on shells that can pass it, but not through pvbatch on
-    Windows.
+Contents of a state file
 
-    Range modes are mutually exclusive per plot axis.
+    # Layouts, views and readers
+    pvbatch pvrender.py scene.pvsm --list-layouts --list-views --list-readers
 
-    Data ranges (all/grow) come from what the chart draws: for y/left and right the visible
-    series plotted on that axis, for x/bottom and top the X array (or the point/row index)
-    of the series on that axis. A Plot Data Over Time statistics series spans its min()
-    to max() arrays; a block's series ('<array> (id=0)') uses only that block, and is
-    ignored if the chart doesn't show that block. --plot-sym is applied, then 5 % of the
-    span is added on each side (in log space on a log axis). On a log axis a lower bound <= 0 is clipped to max / 1000
-    (warning). An axis with no visible series or a single-valued range warns and keeps
-    its state range. In a parameter study, all/grow fit each run's data; use --plot-range
-    for axes that must be identical across runs.
+    # Colorbars and plots of view 2, then a fixed range for colorbar 1 of that view
+    pvbatch pvrender.py scene.pvsm --view 2 --list-colorbars --list-plots
+    pvbatch pvrender.py scene.pvsm --view 2 --cb-range 1 0 500 --si
 
-### Commonly used colormaps
+    # Colorbars and plots if the data files are not available
+    pvbatch pvrender.py scene.pvsm --list-colorbars --list-plots --allow-missing-data
 
-ParaView Defaults:
-    `Fast`, `Turbo`, `Cool to Warm`, `Cool to Warm (Extended)`, `Black-Body Radiation`,
-    `X Ray`, `Inferno`, `Black, Blue and White`, `Blue Orange (divergent)`, `Viridis`,
-    `Cold and Hot`, `Linear Green (Gr4L)`, `Rainbow Desaturated`, `Blue - Green - Orange`,
-    `Rainbow Uniform`, `Yellow - Gray - Blue`
+Screenshots
 
-Perceptually uniform sequential:
-    `Viridis`, `Plasma`, `Inferno`, `Magma`, `Fast (Blues)`, `Fast (Reds)`, `Cividis`, `Turbo`
+    # End time, saved as rendered.png
+    pvbatch pvrender.py scene.pvsm --si
 
-Diverging:
-    `Cool to Warm`, `Cool to Warm (Extended)`, `Warm to Cool`, `Warm to Cool (Extended)`,
-    `Blue Orange (divergent)`, `CIELab Blue to Red`, `Cold and Hot`,
-    `BrBG`, `PRGn`, `PiYG`, `PuOr`, `BuRd`
-
-Sequential:
-    `Blues`, `Greens`, `Reds`, `Oranges`, `Purples`, `BuGn`, `BuPu`, `Grayscale`
-
-Rainbow / multi-hue:
-    `Blue to Red Rainbow`, `Rainbow Desaturated`, `Rainbow Uniform`,
-    `Rainbow Blended White`, `Rainbow Blended Black`, `Rainbow Blended Grey`,
-    `Spectrum`, `Jet`, `Fast`
-
-Specialized scientific:
-    `Black-Body Radiation`, `X Ray`, `Gray and Red`,
-    `Green-Blue Asymmetric Divergent (62Blbc)`, `Haze`,
-    `erdc_iceFire_H`, `erdc_iceFire_L`, `erdc_rainbow_bright`, `erdc_rainbow_dark`
-
-## Inspection flags (print and continue, do not exit)
-
-    --list-layouts                 Print all layouts (index, name, size).
-    --list-views                   Print views in the selected layout.
-    --list-colorbars               Print colorbars (index, array name, current range).
-    --list-plots                   Print plots (index, type, title, axis settings).
-    --list-colormaps               Print all available colormap preset names.
-    --list-readers                 Print all readers (index, name, used, path).
-
-## Examples
-
-    # Parameter study: one run folder, everything fitted to that run's own data.
-    # Find the indices with --list-colorbars and --list-plots. A missing reader file is an
-    # error (no silent fallback to the template run); --keep-path READER exempts a file
-    # that stays elsewhere on purpose. On Windows write it on one line (or continue with ^ in cmd, a backtick in PowerShell).
-    pvbatch pvrender.py scene.pvsm -d runs/run_042/ -o out/run_042 --suffix --si \\
-        --fit-camera fit --cb-data-range-all 1 --cb-title 1 "Displacement [m]" \\
-        --plot-data-range-all 1 y --plot-title 1 "Displacement, run 042"
-
-    # Screenshot with data from a different directory
-    pvbatch pvrender.py scene.pvsm -d /data/run_002/ --save-image
-
-    # Custom output name, white background, datetime suffix
-    pvbatch pvrender.py scene.pvsm -o results/stress --si --palette white --suffix
-
-    # Run folder with a larger model than the template run: move the camera out to fit
-    pvbatch pvrender.py scene.pvsm -d /data/run_005/ --fit-camera out --si
-
-    # Specific time step, exact resolution, JPEG format
+    # Specified time, exact size, JPEG
     pvbatch pvrender.py scene.pvsm --si --time 5.0 --size 1920 1080 --image-format jpg
 
-    # Animation at 10 fps, only frames 10 through 50
-    pvbatch pvrender.py scene.pvsm --sa --framerate 10 --frame-start 10 --frame-end 50
+    # View 2 of the layout
+    pvbatch pvrender.py scene.pvsm --si --view 2
+
+    # Layout selected by name
+    pvbatch pvrender.py scene.pvsm --si --layout "Layout #2"
+
+    # Publication figure: twice the layout size, white background, larger text
+    pvbatch pvrender.py scene.pvsm --si --size 1600 1200 --image-resolution 3200 2400 \
+        --palette white --font-scale 1.3 -o figures/stress
+
+    # Transparent background, date and time in the file name
+    pvbatch pvrender.py scene.pvsm --si --transparent-background --suffix
+
+Other data files
+
+    # Data of another run
+    pvbatch pvrender.py scene.pvsm -d runs/run_002 --si -o out/run_002
+
+    # Shared reference file outside the run directory
+    pvbatch pvrender.py scene.pvsm -d runs/run_002 --keep-path reference.csv --si
+
+    # Individual readers mapped to files
+    pvbatch pvrender.py scene.pvsm -f "{'result.pvd': 'runs/run_003/result.pvd'}" --si
+
+    # State file with the new data paths, for the ParaView GUI
+    pvbatch pvrender.py scene.pvsm -d runs/run_002 --ss -o run_002
+
+    # Python state file as input; --ss converts it to .pvsm
+    pvbatch pvrender.py scene.py -d runs/run_002 --si --ss -o out/run_002
+
+Parameter study
+
+    # Ranges and camera fitted to the data of each run
+    pvbatch pvrender.py scene.pvsm -d runs/run_042 --si -o out/run_042 --fit-camera fit \
+        --cb-data-range-all 1 --cb-title 1 "Displacement [m]" \
+        --plot-data-range-all 1 y --plot-title 1 "Displacement, run 042"
+
+    # Identical ranges and camera for all runs, for direct comparison
+    pvbatch pvrender.py scene.pvsm -d runs/run_042 --si -o out/run_042 \
+        --cb-range 1 0 0.5 --plot-range 1 x 0 10 --plot-range 1 y -0.5 0.5
+
+Animations
+
+    # MP4 of all frames at 10 frames per second
+    pvbatch pvrender.py scene.pvsm --sa --framerate 10
+
+    # Every second frame from 10 to 50
+    pvbatch pvrender.py scene.pvsm --sa --frame-start 10 --frame-end 50 --frame-stride 2
+
+    # PNG sequence
+    pvbatch pvrender.py scene.pvsm --sa --animation-format png -o frames/scene
+
+    # First 6 frames
+    pvbatch pvrender.py scene.pvsm --sa --frame-end 5 -o out/preview
+
+    # Time steps of 0.04 s, played in real time; the state must contain a Temporal Interpolator
+    pvbatch pvrender.py scene.pvsm --sa --interp-interval 0.04 --framerate 25
 
     # Screenshot and animation in one run
-    pvbatch pvrender.py scene.pvsm --si --sa -o output/render
+    pvbatch pvrender.py scene.pvsm --si --sa -o out/scene
 
-    # Fix colorbar 1 to range [0, 500]
-    pvbatch pvrender.py scene.pvsm --cb-range 1 0 500 --si
+Camera
 
-    # Auto-range from global data, symmetrized around zero
-    pvbatch pvrender.py scene.pvsm --cb-data-range-all 1 --cb-sym 1 --si
+    # Fit to the data, with a margin for a colorbar
+    pvbatch pvrender.py scene.pvsm --si --fit-camera fit --fit-margin 15
 
-    # Per-frame dynamic range for animation
-    pvbatch pvrender.py scene.pvsm --cb-data-range-clamp 1 --sa
+    # Camera of the state, moved out only if the data does not fit
+    pvbatch pvrender.py scene.pvsm -d runs/run_005 --si --fit-camera out
 
-    # Change colormap to Viridis with 17 discrete color bands
-    pvbatch pvrender.py scene.pvsm --cb-colormap 1 Viridis --cb-discretize 1 17 --si
+Colorbars
 
-    # Explicit reader-to-file mapping
-    pvbatch pvrender.py scene.pvsm -f "{'reader.pvd': '/data/result.pvd'}" --si
+    # Fixed range
+    pvbatch pvrender.py scene.pvsm --si --cb-range 1 0 500
 
-    # A state saved as Python, with data from a different directory
-    pvbatch pvrender.py scene.py -d /data/run_002/ --si
+    # Data range over all time steps, symmetric around zero, diverging colormap
+    pvbatch pvrender.py scene.pvsm --sa --cb-data-range-all 1 --cb-sym 1 \
+        --cb-colormap 1 "Cool to Warm"
 
-    # Discover available colorbars and colormaps
-    pvbatch pvrender.py scene.pvsm --list-colorbars --list-colormaps
+    # Data range of each frame
+    pvbatch pvrender.py scene.pvsm --sa --cb-data-range-clamp 1
 
-# License
+    # Data range from the first to the current frame, for two colorbars
+    pvbatch pvrender.py scene.pvsm --sa --cb-data-range-grow 1 2
 
-MIT License
+    # Common symmetric range for two colorbars, e.g. maximum and minimum principal stress
+    pvbatch pvrender.py scene.pvsm --si --cb-data-range-all 1 2 --cb-share 1 2 --cb-sym 1 2
 
-Copyright (c) 2026: Ken Igeta.
+    # Viridis with 10 bands and a new title
+    pvbatch pvrender.py scene.pvsm --si --cb-colormap 1 Viridis --cb-discretize 1 10 \
+        --cb-title 1 "Temperature [K]"
 
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software
-and associated documentation files (the "Software"), to deal in the Software without
-restriction, including without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
-Software is furnished to do so, subject to the following conditions:
+Plots
 
-The above copyright notice and this permission notice shall be included in all copies or
-substantial portions of the Software.
+    # Fixed y axis range and titles
+    pvbatch pvrender.py scene.pvsm --si --plot-range 1 y -2 2 --plot-title 1 "Probe A" \
+        --plot-axis-title 1 x "Time [s]" --plot-axis-title 1 y "Displacement [m]"
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
-BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
-NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
-DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+    # y axis range from the data of all frames, symmetric around zero
+    pvbatch pvrender.py scene.pvsm --sa --plot-data-range-all 1 y --plot-sym 1 y
+
+    # Logarithmic x axis from 0.01 to 100, automatic y axis range
+    pvbatch pvrender.py scene.pvsm --si --plot-log 1 x on --plot-range 1 x 0.01 100 \
+        --plot-auto 1 y
+
+Extracts and interaction
+
+    # Extracts configured in the state, for the first 11 frames
+    pvbatch pvrender.py scene.pvsm --se --frame-end 10 -o out/scene
+
+    # Screenshot after interactive adjustment of the camera
+    pvpython pvrender.py scene.pvsm --interact --si
+
+COLORMAPS
+
+Selected presets for --cb-colormap (complete list: --list-colormaps):
+
+    Sequential, perceptually uniform
+        Viridis, Plasma, Inferno, Magma, Cividis, Fast (Blues), Fast (Reds)
+    Sequential
+        Blues, Greens, Reds, Oranges, Purples, BuGn, BuPu, Grayscale, Linear Green (Gr4L),
+        Black-Body Radiation, X Ray, Black, Blue and White
+    Diverging
+        Cool to Warm, Cool to Warm (Extended), Warm to Cool, Warm to Cool (Extended),
+        Blue Orange (divergent), CIELab Blue to Red, Cold and Hot, BrBG, PRGn, PiYG, PuOr, BuRd,
+        Blue - Green - Orange, Yellow - Gray - Blue, Gray and Red,
+        Green-Blue Asymmetric Divergent (62Blbc), erdc_iceFire_H, erdc_iceFire_L
+    Rainbow and multi-hue
+        Fast, Turbo, Jet, Spectrum, Haze, Rainbow Uniform, Rainbow Desaturated,
+        Rainbow Blended White, Rainbow Blended Black, Rainbow Blended Grey,
+        Blue to Red Rainbow, erdc_rainbow_bright, erdc_rainbow_dark
 """
 
-# ParaView setup must precede stdlib imports — pvbatch initialises the
-# rendering backend when these lines execute.
-# The import is guarded so that plain Python (e.g. the unit tests) can import
-# this module and use the pure helpers.
+# The docstring is the manual: --help prints it, and unit tests compare its options with
+# build_parser() and parse its examples.
+#
+# main() loads the state, selects the views, checks the data files, applies the options and
+# saves the outputs. To add an option, document it above, define it in build_parser() and apply
+# it in main(). Settings that depend on the data of the rendered frames belong in FrameSettings.
+#
+# ----------------------------------------------------------------
+# MIT License
+#
+# Copyright (c) 2026: Ken Igeta.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+# and associated documentation files (the "Software"), to deal in the Software without
+# restriction, including without limitation the rights to use, copy, modify, merge, publish,
+# distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+# Software is furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all copies or
+# substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+# BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+# NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+# DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+# ----------------------------------------------------------------
+
+# Plain Python can import this module without ParaView, for --help and the unit tests
 try:
     import paraview
 except ImportError:
     paraview = None
-
-if paraview is not None:
+else:
     paraview.compatibility.major = 6
     paraview.compatibility.minor = 1
 
-    from paraview.simple import *
+    from paraview import servermanager
+    from paraview.simple import (
+        AssignViewToLayout, GetAnimationScene, GetLayout, GetLayouts, GetParaViewVersion,
+        GetSources, GetTimeKeeper, GetViews, GetViewsInLayout, Interact, LoadPalette, LoadState,
+        PythonAnimationCue, RemoveLayout, Render, SaveAnimation, SaveExtracts, SaveScreenshot,
+        SaveState, SetActiveSource, _DisableFirstRenderCameraReset)
 
-import ast
 import argparse
+import ast
+import contextlib
 import datetime
 import functools
-import inspect
-import json
+import itertools
 import math
 import os
 import re
@@ -324,170 +402,209 @@ import sys
 import traceback
 import types
 import xml.etree.ElementTree as ET
+from collections import Counter, namedtuple
 from os.path import abspath, dirname
 
 # ----------------------------------------------------------------
-# Constants
+# General helpers
 # ----------------------------------------------------------------
-
-_VIDEO_FORMATS = {'mp4', 'avi', 'ogv'}
-
-_PALETTE_CHOICES = [
-    'WarmGrayBackground', 'DarkGrayBackground', 'NeutralGrayBackground',
-    'LightGrayBackground', 'WhiteBackground', 'BlackBackground',
-    'GradientBackground', 'gray', 'grey', 'warmgray', 'warmgrey',
-    'darkgray', 'darkgrey', 'neutralgray', 'neutralgrey', 'lightgray', 'lightgrey',
-    'white', 'black', 'gradient',
-]
-
-_PALETTE_ALIASES = {
-    'gray': 'WarmGrayBackground',
-    'grey': 'WarmGrayBackground',
-    'warmgray': 'WarmGrayBackground',
-    'warmgrey': 'WarmGrayBackground',
-    'darkgray': 'DarkGrayBackground',
-    'darkgrey': 'DarkGrayBackground',
-    'neutralgray': 'NeutralGrayBackground',
-    'neutralgrey': 'NeutralGrayBackground',
-    'lightgray': 'LightGrayBackground',
-    'lightgrey': 'LightGrayBackground',
-    'white': 'WhiteBackground',
-    'black': 'BlackBackground',
-    'gradient': 'GradientBackground',
-}
-
-# ----------------------------------------------------------------
-# Functions
-# ----------------------------------------------------------------
-
-def fit_to_box(width, height, n):
-    """Scale (width, height) so its longest side is n, preserving aspect ratio."""
-    scale = n / max(width, height)
-    return max(1, round(width * scale)), max(1, round(height * scale))
-
-
-def estimate_mp4_bitrate(width, height, framerate=30, motion_factor=0.1,
-        min_bitrate=200e3, max_bitrate=50e6):
-    """
-    Estimates a reasonable bitrate for MP4 video in bits per second (bps).
-    """
-    if width <= 0 or height <= 0 or framerate <= 0:
-        raise ValueError("width, height and framerate must be positive")
-    if motion_factor <= 0:
-        raise ValueError("""motion_factor must be positive (default 0.1):
-            - Low motion (e.g., slideshow, talking head): 0.05 - 0.07
-            - Medium motion (e.g., typical movie/show): 0.1
-            - High motion (e.g., sports, action scenes): 0.15 - 0.2""")
-
-    pixels = width * height
-    bitrate = pixels * framerate * motion_factor
-
-    bitrate = max(bitrate, min_bitrate)
-    bitrate = min(bitrate, max_bitrate)
-
-    # Round to nearest 0.1 Mbps
-    bitrate = int(round(bitrate / 1e6, 1) * 1e6)
-
-    return bitrate
-
 
 def warn(msg):
     """Print a warning to stderr."""
     print(f"warning: {msg}", file=sys.stderr)
 
 
-_KNOWN_OUTPUT_EXTS = {'.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff', '.vtk',
-                      '.mp4', '.avi', '.ogv', '.pvsm'}
+@functools.lru_cache(maxsize=None)
+def warn_once(msg):
+    """Print a warning to stderr, the same one only once."""
+    warn(msg)
 
 
-def strip_output_extension(name):
-    """Strip a known output extension (case-insensitive); keep other dots (e.g. run_1.5)."""
-    base, ext = os.path.splitext(name)
-    return base if ext.lower() in _KNOWN_OUTPUT_EXTS else name
+def print_table(what, columns, rows):
+    """Print numbered rows of strings. columns = [(title, width), ...]; the last column is not
+    padded."""
+    if not rows:
+        print(f"No {what} found.")
+        return
+
+    def print_row(number, cells):
+        padded = [f"{cell:<{width}}" for cell, (_, width) in zip(cells, columns)]
+        print("  ".join([f"  {number:>3}", *padded[:-1], cells[-1]]))
+
+    print_row('#', [title for title, _ in columns])
+    print_row('---', ['-' * width for _, width in columns])
+    for i, cells in enumerate(rows, 1):
+        print_row(i, cells)
 
 
-def resolve_layout_index(value, names):
-    """Return the 0-based layout index for a 1-based index or an exact layout name."""
-    value = str(value)
-    try:
-        i = int(value)
-    except ValueError:
-        i = None
-    if i is not None and 1 <= i <= len(names):
-        return i - 1
-    if value in names:
-        return names.index(value)
-    if i is not None:
-        raise SystemExit(f"error: --layout {i} out of range, must be between 1 and {len(names)}")
-    raise SystemExit(f"error: --layout: layout '{value}' not found; available: {names}")
+def check_index(flag, what, n, count):
+    """Raise SystemExit unless n is a 1-based index of count items."""
+    if not 1 <= n <= count:
+        raise SystemExit(f"error: {flag}: {what} index {n} out of range "
+                         f"(found {count} {what}{'s' if count != 1 else ''})")
 
 
-def _source_names_by_id():
-    """Map each registered source's global id to its registration name."""
-    return {src.GetGlobalIDAsString(): key[0] for key, src in GetSources().items()}
+def fit_to_box(width, height, n):
+    """Scale (width, height) so its longest side is n, preserving the aspect ratio."""
+    scale = n / max(width, height)
+    return max(1, round(width * scale)), max(1, round(height * scale))
 
 
-def apply_interp_interval(dt):
-    """Set DiscreteTimeStepInterval on every Temporal Interpolator; return their names."""
-    names = []
-    for key, src in GetSources().items():
-        if src.GetXMLName() == 'TemporalInterpolator':
-            src.DiscreteTimeStepInterval = dt
-            src.UpdatePipelineInformation()  # refreshes TimestepValues and the TimeKeeper
-            names.append(key[0])
-    if not names:
-        raise SystemExit("error: --interp-interval: no Temporal Interpolator in the state")
-    return names
+def resolve_size(values, current):
+    """The (width, height) of a size option: [longest side] scales current, [width, height] is
+    exact."""
+    return fit_to_box(*current, values[0]) if len(values) == 1 else tuple(values)
 
 
-def unsuppressed_time_sources():
-    """Names of non-interpolator sources that still contribute time steps to the animation."""
-    keeper = GetTimeKeeper()
-    suppressed = {s.GetGlobalIDAsString() for s in keeper.SuppressedTimeSources}
-    by_id = _source_names_by_id()
-    names = []
-    for src in keeper.TimeSources:
-        sid = src.GetGlobalIDAsString()
-        if sid in suppressed or src.GetXMLName() == 'TemporalInterpolator':
+# -- Ranges: (min, max), or None without data --
+
+def range_union(a, b):
+    """The union of two ranges. An empty (min > max) or NaN range b counts as None."""
+    if b is None or not b[0] <= b[1]:
+        return a
+    return tuple(b) if a is None else (min(a[0], b[0]), max(a[1], b[1]))
+
+
+def union_of(ranges):
+    """The union of any number of ranges."""
+    return functools.reduce(range_union, ranges, None)
+
+
+def apply_sym(lo, hi):
+    """Expand [lo, hi] to [-A, A] with A = max(|lo|, |hi|)."""
+    A = max(abs(lo), abs(hi))
+    return -A, A
+
+
+def pad_range(lo, hi, frac=0.05, log=False):
+    """Add frac of the span on each side of [lo, hi], with log=True in log10 space (lo > 0)."""
+    if log:
+        if lo <= 0 or hi <= 0:
+            raise ValueError(f"pad_range: a log range needs positive bounds, got [{lo}, {hi}]")
+        lo, hi = pad_range(math.log10(lo), math.log10(hi), frac)
+        return 10 ** lo, 10 ** hi
+    margin = frac * (hi - lo)
+    return lo - margin, hi + margin
+
+
+# -- Per-frame ranges: entries [[t, min, max], ...] sorted by t --
+
+def range_times(times, at_time, mode):
+    """The times a range is computed from. Without at_time: the frame times. With at_time, the
+    time of a screenshot outside them, by mode:
+        'all'   - the frame times and at_time
+        'grow'  - the frame times before at_time, and at_time
+        'clamp' - at_time"""
+    if at_time is None:
+        return list(times)
+    others = {'all': times, 'grow': [t for t in times if t < at_time], 'clamp': []}[mode]
+    return [*others, at_time]
+
+
+def collect_entries(range_at, times, label):
+    """The entries of the ranges range_at(t). Warns about times without a range."""
+    ranges = [(t, range_at(t)) for t in times]
+    entries = [[t, *r] for t, r in ranges if r is not None]
+    if not entries:
+        warn(f"{label}: no data range found (nothing visible with readable data); range left "
+             f"as in state")
+    elif len(entries) < len(ranges):
+        warn(f"{label}: no data range found in {len(ranges) - len(entries)} frame(s); those "
+             f"frames skipped")
+    return entries
+
+
+def grow_entries(entries):
+    """The entries with running minima and maxima, so the range never shrinks."""
+    out = []
+    for t, lo, hi in entries:
+        if out:
+            lo, hi = min(out[-1][1], lo), max(out[-1][2], hi)
+        out.append([t, lo, hi])
+    return out
+
+
+def apply_ranges(ranges, t):
+    """Apply per-frame ranges [(set_range, entries), ...] with the entry nearest to time t."""
+    for set_range, entries in ranges:
+        _, lo, hi = min(entries, key=lambda e: abs(e[0] - t))
+        set_range(lo, hi)
+
+
+# ----------------------------------------------------------------
+# Pipeline inspection
+#
+# - GetDisplayProperties, GetRepresentation and GetScalarBar create missing proxies,
+#   view.Representations does not.
+# - A proxy calls its VTK methods by the name looked up last: don't store such a method, and
+#   don't nest calls like layout.SetSize(*f(layout.GetSize())).
+# ----------------------------------------------------------------
+
+def is_render_view(view):
+    return view.IsA("vtkSMRenderViewProxy")
+
+
+def source_name(source):
+    """The registration name of source."""
+    gid = source.GetGlobalIDAsString()
+    return next((name for (name, _), other in GetSources().items()
+                 if other.GetGlobalIDAsString() == gid), source.GetXMLName())
+
+
+def drawn_representations(view):
+    """Yield (representation, source, output port) for everything view draws. Chart
+    representations have Visibility 1 for every source, but draw only their visible series."""
+    for rep in view.Representations:
+        props = rep.ListProperties()
+        if 'Input' not in props or 'Visibility' not in props or not rep.Visibility:
             continue
-        if len(list(getattr(src, 'TimestepValues', None) or [])) > 0:
-            names.append(by_id.get(sid, src.GetXMLName()))
-    return names
+        if 'SeriesVisibility' in props and not list(rep.SeriesVisibility):
+            continue
+        prop = rep.SMProxy.GetProperty('Input')
+        source = servermanager._getPyProxy(prop.GetProxy(0))
+        if source is not None:
+            yield rep, source, prop.GetOutputPortForConnection(0)
 
 
-def sequence_frame_times(start_time, end_time, n_frames):
-    """Frame times of a 'Sequence' animation: n_frames evenly spaced from start_time to
-    end_time (both included), as ParaView 6.1 plays and saves them."""
-    if n_frames <= 1:
-        return [start_time]
-    step = (end_time - start_time) / (n_frames - 1)
-    return [start_time + i * step for i in range(n_frames)]
+def scalar_bars(view):
+    """The scalar bar representations of view, also hidden ones."""
+    return [rep for rep in view.Representations
+            if rep.GetXMLName() == 'ScalarBarWidgetRepresentation']
 
 
-def animation_frame_times(scene):
-    """Times of all frames of the animation scene, indexed as SaveAnimation's FrameWindow
-    indexes them: the data time steps in 'Snap To TimeSteps' mode (empty for static
-    data), otherwise NumberOfFrames frames from StartTime to EndTime."""
-    if scene.PlayMode == 'Snap To TimeSteps':
-        return list(scene.TimeKeeper.TimestepValues)
-    return sequence_frame_times(scene.StartTime, scene.EndTime, scene.NumberOfFrames)
+def input_proxies(proxy):
+    """The proxies connected to the input properties of proxy."""
+    props = map(proxy.GetProperty, proxy.ListProperties())
+    return [item for prop in props if isinstance(prop, servermanager.InputProperty)
+            for item in prop if item is not None]
 
 
-def resolve_frame_window(start, end, stride, n_frames):
-    """Return the validated (start, end) frame window; a negative end means the last frame."""
-    if end < 0:
-        end = n_frames - 1
-    if stride < 1:
-        raise SystemExit(f"error: --frame-stride must be >= 1, got {stride}")
-    if not (0 <= start <= end < n_frames):
-        raise SystemExit(
-            f"error: frame window [{start}, {end}] invalid; need 0 <= start <= end < {n_frames} "
-            f"(the animation has {n_frames} frame{'s' if n_frames != 1 else ''})")
-    return start, end
+def property_text(proxy, name):
+    """The first value of a string property, '' if it is missing or unset."""
+    if name not in proxy.ListProperties():
+        return ''
+    value = proxy.GetPropertyValue(name)
+    if not isinstance(value, str):
+        value = next(iter(value or []), '')
+    return str(value)
 
+
+def refresh_chart_representations(views, t):
+    """Pass the block selection of charts of composite data to VTK. ParaView restores it on the
+    proxy when the input is first executed, here at time t."""
+    for view in views:
+        for rep, source, _ in drawn_representations(view):
+            if 'SeriesVisibility' in rep.ListProperties():
+                source.UpdatePipeline(t)
+                rep.SMProxy.UpdateVTKObjects()
+
+
+# ----------------------------------------------------------------
+# State files and Python scripts
+# ----------------------------------------------------------------
 
 def paraview_version_warning(version):
-    """Return a warning message if version (major, minor) is older than 6.1, else None."""
+    """A warning message if version (major, minor) is older than 6.1, else None."""
     if tuple(version) < (6, 1):
         return (f"ParaView {version[0]}.{version[1]} detected; pvrender targets ParaView 6.1 "
                 f"or newer and may not work correctly")
@@ -495,253 +612,33 @@ def paraview_version_warning(version):
 
 
 def parse_filenames(filenames_str):
-    """
-    Parse the --filenames argument which is a Dict-formatted string of the form:
-
-        "{'readername1' : '<path1>', 'readername2' : '<path2>', ...}"
-
-    Returns a list of dictionaries of the form:
-
-        [{'name': 'readername1', 'FileName': '<path1>'}, ...]
-
-    See: https://www.paraview.org/paraview-docs/latest/python/paraview.simple.html#paraview.simple.LoadState
-    """
+    """Parse --filenames "{'reader': 'path', ...}" to the filenames argument of LoadState:
+    [{'name': 'reader', 'FileName': '<absolute path>'}, ...]"""
     try:
-        filenames_dict = ast.literal_eval(filenames_str)
+        filenames = ast.literal_eval(filenames_str)
     except (ValueError, SyntaxError) as e:
         raise ValueError(f"Failed to parse --filenames argument: {e}")
-
-    if not isinstance(filenames_dict, dict):
+    if not isinstance(filenames, dict):
         raise ValueError("--filenames argument must be a dictionary")
-
-    filenames = []
-    for name, filepath in filenames_dict.items():
-        filenames.append({'name': name, 'FileName': abspath(filepath)})
-
-    return filenames
-
-# ----------------------------------------------------------------
-# Data-path checks
-# ----------------------------------------------------------------
-
-def parse_pvd_files(pvd_path):
-    """Return the absolute paths of every DataSet/@file in a .pvd, resolved relative
-    to the .pvd folder."""
-    base = dirname(abspath(pvd_path))
-    root = ET.parse(pvd_path).getroot()
-    return [abspath(os.path.join(base, ds.get('file')))
-            for ds in root.iter('DataSet') if ds.get('file')]
+    return [{'name': name, 'FileName': abspath(path)} for name, path in filenames.items()]
 
 
-def is_inside_dir(path, directory):
-    """True if path is directory or lies below it (any subfolder). Case-insensitive on
-    Windows, slash-agnostic, relative paths resolved against the cwd."""
-    p = os.path.normcase(abspath(path))
-    d = os.path.normcase(abspath(directory))
-    try:
-        return os.path.commonpath([p, d]) == d
-    except ValueError:  # different drives
-        return False
+def load_state(args):
+    """Load the state file, or run the Python script, with redirected data files."""
+    is_script = args.statefile.lower().endswith('.py')
+    load = load_python_state if is_script else LoadState
+    load(args.statefile,
+        data_directory=args.datadir,
+        filenames=args.filenames,
+        restrict_to_data_directory=args.restrict_to_datadir)
+    # After loading: a script gets the camera reset of its first Render(), as in pvpython
+    _DisableFirstRenderCameraReset()
+    SetActiveSource(None)
 
-
-def check_data_paths(readers, datadir, keep):
-    """
-    Check the file paths of the used readers.
-
-    readers: [{'name': str, 'paths': [str], 'used': bool}, ...]
-    Returns (missing, outside), lists of "name: path" messages:
-        missing – paths that don't exist, and files listed in an existing .pvd that don't
-        outside – with datadir set, paths not inside datadir (readers in keep are exempt)
-    """
-    missing, outside = [], []
-    for reader in readers:
-        if not reader['used']:
-            continue
-        name = reader['name']
-        for path in reader['paths']:
-            if not os.path.exists(path):
-                missing.append(f"{name}: {path}")
-            elif path.lower().endswith('.pvd'):
-                try:
-                    members = parse_pvd_files(path)
-                except (ET.ParseError, OSError) as e:
-                    missing.append(f"{name}: {path} (cannot read the .pvd: {e})")
-                    members = []
-                missing.extend(f"{name}: {m}" for m in members if not os.path.exists(m))
-            if datadir is not None and name not in keep and not is_inside_dir(path, datadir):
-                outside.append(f"{name}: {path}")
-    return missing, outside
-
-
-def _input_proxies(proxy):
-    """Return the upstream proxies connected to any InputProperty of proxy (there may be
-    several, e.g. DestinationMesh/SourceDataArrays)."""
-    from paraview import servermanager
-    out = []
-    for name in proxy.ListProperties():
-        prop = proxy.GetProperty(name)
-        if isinstance(prop, servermanager.InputProperty):
-            # items are source proxies (also for output ports > 0)
-            out.extend(item for item in prop if item is not None)
-    return out
-
-
-def existing_representation(source, view):
-    """Return the representation of source (output port 0) already in view, or None.
-    Unlike GetDisplayProperties/GetRepresentation this never creates one."""
-    gid = source.GetGlobalIDAsString()
-    for rep in view.Representations:
-        if 'Input' not in rep.ListProperties():
-            continue
-        src, port = _rep_source(rep)
-        if src is not None and port == 0 and src.GetGlobalIDAsString() == gid:
-            return rep
-    return None
-
-
-def _rep_is_drawn(rep):
-    """True if a representation actually draws something: Visibility on, and for chart
-    representations (which report Visibility 1 for every source) at least one series."""
-    props = rep.ListProperties()
-    if 'Input' not in props or 'Visibility' not in props or not rep.Visibility:
-        return False
-    if 'SeriesVisibility' in props and not list(rep.SeriesVisibility):
-        return False
-    return True
-
-
-def refresh_chart_representations(views, t):
-    """
-    Make the drawn chart representations in views draw the series the state saved.
-
-    Right after LoadState a chart representation of composite data (e.g. Plot Data Over
-    Time) has not seen its input's block hierarchy yet, so its BlockSelectors read a
-    fallback ('/Root' instead of the saved '/Root/id0'). When the input first executes,
-    ParaView restores the saved selection on the proxy but leaves it pending: nothing
-    under pvbatch pushes it to the VTK representation before the image is rendered, so
-    the chart draws none of the saved series. Execute the input at time t, then push the
-    pending (saved) values; no setting is changed and no representation is created.
-    """
-    for view in views:
-        for rep in view.Representations:
-            props = rep.ListProperties()
-            if 'SeriesVisibility' not in props or not _rep_is_drawn(rep):
-                continue
-            src, _ = _rep_source(rep)
-            if src is None:
-                continue
-            src.UpdatePipeline(t)
-            rep.SMProxy.UpdateVTKObjects()
-
-
-def update_colorbar_data_ranges(views, t):
-    """Update the Min/Max text of the colorbars in views to the data at time t. ParaView takes
-    it from the data before a render, so it can show the values of another time step (its
-    vtkSMPVRepresentationProxy::ViewUpdated sets the text before it drops the old data
-    information; seen in 6.2.0)."""
-    for view in views:
-        for rep in view.Representations:
-            if _rep_is_drawn(rep) and hasattr(rep.SMProxy, 'UpdateScalarBarRange'):
-                source, _ = _rep_source(rep)
-                source.UpdatePipeline(t)
-                rep.SMProxy.UpdateScalarBarRange(view.SMProxy, False)
-
-
-def find_readers(views):
-    """
-    Return every reader in the pipeline (a source with a FileName or FileNames property):
-        [{'name': registration name, 'paths': [str], 'used': bool}, ...]
-    used is True when the reader is upstream of a drawn representation in views.
-    """
-    upstream = set()
-    stack = []
-    for view in views:
-        for rep in view.Representations:
-            if _rep_is_drawn(rep):
-                stack.extend(_input_proxies(rep))
-    while stack:
-        proxy = stack.pop()
-        gid = proxy.GetGlobalIDAsString()
-        if gid in upstream:
-            continue
-        upstream.add(gid)
-        stack.extend(_input_proxies(proxy))
-
-    readers = []
-    for key, src in GetSources().items():
-        props = src.ListProperties()
-        file_props = [p for p in ('FileName', 'FileNames') if p in props]
-        if not file_props:
-            continue
-        name = key[0] if isinstance(key, tuple) and key else None
-        if not isinstance(name, str) or not name:
-            raise SystemExit(
-                f"error: cannot determine the registration name of reader "
-                f"{src.GetXMLName()} (key {key!r})")
-        paths = []
-        for p in file_props:
-            value = src.GetPropertyValue(p)
-            values = [value] if isinstance(value, str) else list(value or [])
-            paths.extend(str(v) for v in values if v)
-        readers.append({'name': name, 'paths': paths,
-                        'used': src.GetGlobalIDAsString() in upstream})
-    return readers
-
-
-def print_readers(readers):
-    """Print a summary table of readers (for --list-readers)."""
-    if not readers:
-        print("No readers found.")
-        return
-    name_w = max(30, max(len(r['name']) for r in readers))
-    print(f"  {'#':>3}  {'Name':<{name_w}}  {'Used':<4}  Path")
-    print(f"  {'---':>3}  {'-'*name_w}  {'-'*4}  {'-'*30}")
-    for i, r in enumerate(readers):
-        used = 'yes' if r['used'] else 'no'
-        paths = r['paths'] or ['(none)']
-        print(f"  {i+1:>3}  {r['name']:<{name_w}}  {used:<4}  {paths[0]}")
-        for path in paths[1:]:
-            print(f"  {'':>3}  {'':<{name_w}}  {'':<4}  {path}")
-
-
-def check_readers(args, views, datadir):
-    """--list-readers, --keep-path validation and the data-path checks (main step 4)."""
-    readers = find_readers(views)
-    if args.list_readers:
-        print_readers(readers)
-
-    names = [r['name'] for r in readers]
-    unknown = [n for n in args.keep_path if n not in names]
-    if unknown:
-        raise SystemExit(
-            f"error: --keep-path: no reader named {', '.join(repr(n) for n in unknown)}; "
-            f"available: {names} (see --list-readers)")
-
-    missing, outside = check_data_paths(readers, datadir, set(args.keep_path))
-    msg_missing = "data files not found:\n  " + "\n  ".join(missing)
-    msg_outside = (
-        "readers still point outside --datadir (the file was not found there, so ParaView "
-        "kept the state's original path):\n  " + "\n  ".join(outside) +
-        "\n  Use --keep-path NAME for files that intentionally live elsewhere.")
-    if args.allow_missing_data:
-        if missing:
-            warn(msg_missing)
-        if outside:
-            warn(msg_outside)
-        return
-    if missing:
-        raise SystemExit("error: " + msg_missing)
-    if outside:
-        raise SystemExit("error: " + msg_outside)
-
-# ----------------------------------------------------------------
-# Python scripts as input
-# ----------------------------------------------------------------
 
 def locate_in_datadir(path, datadir):
-    """Return the file or folder that replaces path with --datadir, or None. Same choice as
-    ParaView's for a .pvsm: the file name, then longer and longer ends of path, all directly
-    below datadir."""
+    """The file or folder that replaces path with --datadir, or None. Tries the file name, then
+    longer and longer ends of path directly below datadir, as ParaView does for a .pvsm."""
     parts = [p for p in re.split(r'[\\/]', path) if p not in ('', '.', '..')]
     for i in reversed(range(len(parts))):
         candidate = '/'.join([datadir, *parts[i:]])
@@ -750,15 +647,9 @@ def locate_in_datadir(path, datadir):
     return None
 
 
-def load_python_state(path, datadir, filenames, restrict):
-    """
-    Run a ParaView Python script (exported state, trace or hand-written) like LoadState loads
-    a .pvsm. Arguments as for LoadState.
-
-    The data files are redirected while the script runs, because an exported state fails when
-    a file is missing. The script's own output calls are skipped with a warning.
-    """
-    from paraview import servermanager
+def load_python_state(path, data_directory, filenames, restrict_to_data_directory):
+    """Run a ParaView Python script, with the arguments of LoadState. File names are redirected
+    where the script creates its readers. Its output calls are skipped with a warning."""
     simple = paraview.simple
     new_files = {item['name']: item['FileName'] for item in filenames or []}
     mapped = set()
@@ -766,19 +657,18 @@ def load_python_state(path, datadir, filenames, restrict):
     def redirect(value):
         if isinstance(value, (list, tuple)):
             return [redirect(v) for v in value]
-        if not datadir or not value:
+        if not data_directory or not value:
             return value
-        found = locate_in_datadir(value, datadir)
-        if found is None and restrict:
+        found = locate_in_datadir(value, data_directory)
+        if found is None and restrict_to_data_directory:
             raise SystemExit(f"{value} not found in --datadir")
         return found or value
 
     def redirecting(create):
         @functools.wraps(create)
         def wrapper(*args, **kwargs):
-            # Also CaseFileName (EnSight), QFileName (PLOT3D), ..., unknown to find_readers
             for key in kwargs:
-                if 'filename' in key.lower():
+                if 'filename' in key.lower():   # also CaseFileName, QFileName, ...
                     kwargs[key] = redirect(kwargs[key])
             name = kwargs.get('registrationName')
             if name in new_files and 'FileName' in kwargs:
@@ -791,7 +681,7 @@ def load_python_state(path, datadir, filenames, restrict):
         return lambda *args, **kwargs: warn(
             f"{path}: {name}() is skipped; use the options of pvrender for output")
 
-    # Only sources: a writer's file must not be redirected into the data directory
+    # Sources only: the file name of a writer is an output
     patches = {name: redirecting(f) for name, f in vars(simple).items()
                if getattr(f, '__paraview_create_object_module', None) is servermanager.sources}
     open_data_file = simple.OpenDataFile
@@ -816,143 +706,442 @@ def load_python_state(path, datadir, filenames, restrict):
         vars(simple).update(originals)
         paraview.compatibility.major, paraview.compatibility.minor = version
 
-    if set(new_files) - mapped:
+    unmapped = sorted(set(new_files) - mapped)
+    if unmapped:
         raise SystemExit(f"error: --filenames: {path} creates no reader with a FileName named "
-                         f"{', '.join(map(repr, sorted(set(new_files) - mapped)))}")
+                         f"{', '.join(map(repr, unmapped))}")
     for view in GetViews():
         if GetLayout(view) is None:
             AssignViewToLayout(view)
-    # Otherwise the time steps of programmable sources and filters are missing
+    # Makes the time steps of programmable sources and filters known
     for source in GetSources().values():
         source.UpdatePipelineInformation()
 
+
 # ----------------------------------------------------------------
-# Colorbar helpers
+# Readers and data files
 # ----------------------------------------------------------------
 
-def apply_sym(lo, hi):
-    """Expand [lo, hi] symmetrically around zero: [-A, +A] where A = max(|lo|, |hi|)."""
-    A = max(abs(lo), abs(hi))
-    return -A, A
+def find_readers(views):
+    """Every source with a FileName or FileNames property:
+    [{'name': registration name, 'paths': [str], 'used': bool}, ...]
+    used: the reader is upstream of something drawn in views."""
+    upstream = set()
+    stack = [proxy for view in views for rep, _, _ in drawn_representations(view)
+             for proxy in input_proxies(rep)]
+    while stack:
+        proxy = stack.pop()
+        gid = proxy.GetGlobalIDAsString()
+        if gid not in upstream:
+            upstream.add(gid)
+            stack.extend(input_proxies(proxy))
+
+    readers = []
+    for (name, _), source in GetSources().items():
+        file_props = {'FileName', 'FileNames'}.intersection(source.ListProperties())
+        if not file_props:
+            continue
+        paths = []
+        for prop in sorted(file_props):
+            value = source.GetPropertyValue(prop)
+            paths += [value] if isinstance(value, str) else list(value or [])
+        readers.append({'name': name, 'paths': [str(p) for p in paths if p],
+                        'used': source.GetGlobalIDAsString() in upstream})
+    return readers
+
+
+def print_readers(readers):
+    """Print the readers (--list-readers), one line per path."""
+    width = max([30, *(len(r['name']) for r in readers)])
+    next_line = '\n' + ' ' * (width + 15)   # the column of the path
+    print_table('readers', [('Name', width), ('Used', 4), ('Path', 30)],
+                [(r['name'], 'yes' if r['used'] else 'no',
+                  next_line.join(r['paths']) or '(none)') for r in readers])
+
+
+def parse_pvd_files(pvd_path):
+    """The absolute paths of the files listed in a .pvd."""
+    base = dirname(abspath(pvd_path))
+    return [abspath(os.path.join(base, dataset.get('file')))
+            for dataset in ET.parse(pvd_path).getroot().iter('DataSet') if dataset.get('file')]
+
+
+def is_inside_dir(path, directory):
+    """True if path is directory or lies below it."""
+    path, directory = (os.path.normcase(abspath(p)) for p in (path, directory))
+    try:
+        return os.path.commonpath([path, directory]) == directory
+    except ValueError:   # different drives
+        return False
+
+
+def check_data_paths(readers, datadir, keep):
+    """Check the paths of the used readers (see find_readers). Returns two lists of
+    "name: path":
+        missing - files that don't exist, also those listed in a .pvd
+        outside - with datadir, files outside it, except those of the readers in keep"""
+    missing, outside = [], []
+    for reader in readers:
+        if not reader['used']:
+            continue
+        name = reader['name']
+        for path in reader['paths']:
+            if not os.path.exists(path):
+                missing.append(f"{name}: {path}")
+            elif path.lower().endswith('.pvd'):
+                try:
+                    missing += [f"{name}: {file}" for file in parse_pvd_files(path)
+                                if not os.path.exists(file)]
+                except (ET.ParseError, OSError) as e:
+                    missing.append(f"{name}: {path} (cannot read the .pvd: {e})")
+            if datadir is not None and name not in keep and not is_inside_dir(path, datadir):
+                outside.append(f"{name}: {path}")
+    return missing, outside
+
+
+def check_readers(args, views):
+    """Apply --list-readers, and stop on an unknown --keep-path or on missing data files or
+    files outside --datadir (with --allow-missing-data, warn)."""
+    readers = find_readers(views)
+    if args.list_readers:
+        print_readers(readers)
+
+    names = [r['name'] for r in readers]
+    unknown = [n for n in args.keep_path if n not in names]
+    if unknown:
+        raise SystemExit(f"error: --keep-path: no reader named {', '.join(map(repr, unknown))}; "
+                         f"available: {names} (see --list-readers)")
+
+    missing, outside = check_data_paths(readers, args.datadir, args.keep_path)
+    problems = []
+    if missing:
+        problems.append("\n  ".join(["data files not found:", *missing]))
+    if outside:
+        problems.append("\n  ".join([
+            "readers still point outside --datadir (the file was not found there, so ParaView "
+            "kept the state's original path):", *outside,
+            "Use --keep-path NAME for files that intentionally live elsewhere."]))
+    if problems and not args.allow_missing_data:
+        raise SystemExit("\n".join("error: " + problem for problem in problems))
+    for problem in problems:
+        warn(problem)
+
+
+# ----------------------------------------------------------------
+# Layouts and views
+# ----------------------------------------------------------------
+
+def resolve_layout_index(value, names):
+    """The 0-based layout index for a 1-based index or an exact layout name."""
+    try:
+        i = int(value)
+    except ValueError:
+        i = None
+    if i is not None and 1 <= i <= len(names):
+        return i - 1
+    if value in names:
+        return names.index(value)
+    if i is not None:
+        raise SystemExit(f"error: --layout {i} out of range, must be between 1 and {len(names)}")
+    raise SystemExit(f"error: --layout: layout '{value}' not found; available: {names}")
+
+
+def select_views(args):
+    """Apply --list-layouts, --layout, --list-views and --view. Returns the layout and its
+    views to render, and removes the other layouts."""
+    layouts = [(name, layout) for (name, _), layout in GetLayouts().items()]
+    if args.list_layouts:
+        print_table('layouts', [('Name', 30), ('Size', 15)],
+                    [(name, '{} x {}'.format(*layout.GetSize())) for name, layout in layouts])
+
+    name, layout = layouts.pop(resolve_layout_index(args.layout, [name for name, _ in layouts]))
+    views = GetViewsInLayout(layout)
+    if args.list_views:
+        print("Layout '{}' ({} x {}):".format(name, *layout.GetSize()))
+        print_table('views', [('Type', 25), ('Size', 15)],
+                    [(view.GetXMLName(), '{} x {}'.format(*view.ViewSize)) for view in views])
+
+    for _, other in layouts:
+        RemoveLayout(other)
+    if args.view > 0:
+        check_index('--view', 'view', args.view, len(views))
+        views = [views[args.view - 1]]
+    return layout, views
+
+
+def set_size(args, layout, views):
+    """Apply --size. Returns the layout or single view to save, and its resolution."""
+    size = resolve_size(args.size, layout.GetSize())
+    layout.SetSize(*size)
+    target = layout
+    if args.view > 0:
+        target, size = views[0], tuple(views[0].ViewSize)
+    if args.image_resolution[0] > 0:
+        size = resolve_size(args.image_resolution, size)
+    return target, size
+
+
+# ----------------------------------------------------------------
+# Time steps and frames
+# ----------------------------------------------------------------
+
+@contextlib.contextmanager
+def restored_time():
+    """Restore the time of the animation scene at the end of the with block."""
+    time_keeper = GetAnimationScene().TimeKeeper
+    time = time_keeper.Time
+    try:
+        yield
+    finally:
+        time_keeper.Time = time
+
+
+def apply_interp_interval(dt):
+    """Set DiscreteTimeStepInterval on every Temporal Interpolator, and the animation to the
+    new time steps. Warns about other sources that add time steps."""
+    interpolators = [source for source in GetSources().values()
+                     if source.GetXMLName() == 'TemporalInterpolator']
+    if not interpolators:
+        raise SystemExit("error: --interp-interval: no Temporal Interpolator in the state")
+    for source in interpolators:
+        source.DiscreteTimeStepInterval = dt
+        source.UpdatePipelineInformation()   # updates the time steps of the TimeKeeper
+    GetAnimationScene().UpdateAnimationUsingDataTimeSteps()
+
+    time_keeper = GetTimeKeeper()
+    suppressed = {s.GetGlobalIDAsString() for s in time_keeper.SuppressedTimeSources}
+    others = [source_name(source) for source in time_keeper.TimeSources
+              if source.GetGlobalIDAsString() not in suppressed
+              and source.GetXMLName() != 'TemporalInterpolator'
+              and len(getattr(source, 'TimestepValues', None) or []) > 0]
+    if others:
+        warn('these sources still add their own time steps to the animation '
+             '(set "Ignore Time" on them in ParaView): ' + ', '.join(others))
+
+
+def sequence_frame_times(start_time, end_time, n_frames):
+    """The frame times of a 'Sequence' animation: n_frames evenly spaced from start_time to
+    end_time."""
+    if n_frames <= 1:
+        return [start_time]
+    step = (end_time - start_time) / (n_frames - 1)
+    return [start_time + i * step for i in range(n_frames)]
+
+
+def animation_frame_times(scene):
+    """The times of the frames that the FrameWindow of SaveAnimation counts: the data time steps
+    in 'Snap To TimeSteps' mode (none for static data), else NumberOfFrames times."""
+    if scene.PlayMode == 'Snap To TimeSteps':
+        return list(scene.TimeKeeper.TimestepValues)
+    return sequence_frame_times(scene.StartTime, scene.EndTime, scene.NumberOfFrames)
+
+
+def resolve_frame_window(start, end, stride, n_frames):
+    """The validated (start, end) frame window; a negative end means the last frame."""
+    if end < 0:
+        end = n_frames - 1
+    if stride < 1:
+        raise SystemExit(f"error: --frame-stride must be >= 1, got {stride}")
+    if not (0 <= start <= end < n_frames):
+        raise SystemExit(
+            f"error: frame window [{start}, {end}] invalid; need 0 <= start <= end < {n_frames} "
+            f"(the animation has {n_frames} frame{'s' if n_frames != 1 else ''})")
+    return start, end
+
+
+def select_frames(args):
+    """Apply --time and the --frame-* options. Returns the time, the times of the frames, and the
+    first and last frame."""
+    scene = GetAnimationScene()
+    time = scene.EndTime if args.time == math.inf else args.time
+    scene.TimeKeeper.Time = time
+    frame_times = animation_frame_times(scene)
+    start, end = resolve_frame_window(
+        args.frame_start, args.frame_end, args.frame_stride, max(1, len(frame_times)))
+    return time, frame_times[start:end + 1:args.frame_stride] or [time], [start, end]
+
+
+# Callbacks of the animation cues, by the global id of the cue
+_tick_callbacks = {}
+
+
+@contextlib.contextmanager
+def tick_callback(callback):
+    """Call callback(time) before each frame that is saved in the with block."""
+    cue = PythonAnimationCue()
+    key = cue.GetGlobalIDAsString()
+    _tick_callbacks[key] = callback
+    # The script has a namespace of its own and finds this module in sys.modules (run_as_module)
+    cue.Script = f"""
+def start_cue(self): pass
+
+def tick(self):
+    from paraview.simple import GetAnimationScene
+    from {__name__} import _tick_callbacks
+    _tick_callbacks[{key!r}](GetAnimationScene().TimeKeeper.Time)
+
+def end_cue(self): pass
+"""
+    cues = GetAnimationScene().Cues
+    cues.append(cue)
+    try:
+        yield
+    finally:
+        cues.remove(cue)
+        del _tick_callbacks[key]
+
+
+# ----------------------------------------------------------------
+# Colorbars (--cb-*). colorbars is a dict {n: Colorbar} with n from 1.
+# ----------------------------------------------------------------
+
+# lut: the color map proxy; field_assoc: 'POINTS' or 'CELLS';
+# sources: [(name, source, representation), ...] drawn with this array and color map
+Colorbar = namedtuple('Colorbar', 'lut array_name field_assoc sources')
+
+# The data information of ColorArrayName associations and of chart AttributeTypes
+_ATTRIBUTE_INFO = {'POINTS': 'GetPointDataInformation',
+                   'CELLS': 'GetCellDataInformation',
+                   'Point Data': 'GetPointDataInformation',
+                   'Cell Data': 'GetCellDataInformation',
+                   'Row Data': 'GetRowDataInformation'}
 
 
 def enumerate_colorbars(views):
-    """
-    Return a list of colorbars visible across the given views: one per array (name and
-    association) and LUT, so an array with a separate color map has a colorbar of its own.
-
-    Ordered by view position in the layout, then by representation stacking
-    order within each view. Each entry is a dict with keys:
-        lut         – the LUT proxy
-        array_name  – name of the colored array
-        field_assoc – field association string, e.g. 'POINTS' or 'CELLS'
-    """
-    colorbars = []
-    seen = set()
-    for view in views:
-        if not view.IsA("vtkSMRenderViewProxy"):
-            continue
-        for source in GetSources().values():
-            rep = existing_representation(source, view)
-            if rep is None:
+    """The colorbars of the render views: one per array (name and association) and color map,
+    ordered by view, then by source."""
+    colorbars = {}
+    for view in filter(is_render_view, views):
+        reps = {source.GetGlobalIDAsString(): rep
+                for rep, source, port in drawn_representations(view) if port == 0}
+        for (name, _), source in GetSources().items():
+            rep = reps.get(source.GetGlobalIDAsString())
+            lut = getattr(rep, 'LookupTable', None)
+            color_array = getattr(rep, 'ColorArrayName', None)
+            if lut is None or not color_array or not color_array[1]:
                 continue
-            try:
-                visible = rep.Visibility
-                lut = rep.LookupTable
-                color_array = rep.ColorArrayName
-            except AttributeError:
-                continue
-            if not visible or lut is None or not color_array or not color_array[1]:
-                continue
-            key = (color_array[1], color_array[0], lut.GetGlobalIDAsString())
-            if key in seen:
-                continue
-            seen.add(key)
-            colorbars.append({
-                'lut': lut,
-                'array_name': color_array[1],
-                'field_assoc': color_array[0],
-            })
-    return colorbars
+            field_assoc, array_name = color_array[0], color_array[1]
+            colorbar = colorbars.setdefault(
+                (array_name, field_assoc, lut.GetGlobalIDAsString()),
+                Colorbar(lut, array_name, field_assoc, []))
+            colorbar.sources.append((name, source, rep))
+    return list(colorbars.values())
 
 
-def print_layouts(layouts):
-    """Print a summary table of all layouts (for --list-layouts)."""
-    items = list(layouts.items())
-    if not items:
-        print("No layouts found.")
-        return
-    print(f"  {'#':>3}  {'Name':<30}  Size")
-    print(f"  {'---':>3}  {'-'*30}  {'-'*15}")
-    for i, ((name, _), layout) in enumerate(items):
-        w, h = layout.GetSize()
-        print(f"  {i+1:>3}  {name:<30}  {w} x {h}")
-
-
-def print_views(layout, views):
-    """Print a summary table of views in a layout (for --list-views)."""
-    try:
-        layout_name = next(
-            name for (name, _), lay in GetLayouts().items() if lay is layout
-        )
-    except StopIteration:
-        layout_name = "selected layout"
-    w, h = layout.GetSize()
-    print(f"Layout '{layout_name}' ({w} x {h}):")
-    if not views:
-        print("  No views found.")
-        return
-    print(f"  {'#':>3}  {'Type':<25}  Size")
-    print(f"  {'---':>3}  {'-'*25}  {'-'*15}")
-    for i, view in enumerate(views):
-        vw, vh = view.ViewSize
-        print(f"  {i+1:>3}  {view.GetXMLName():<25}  {vw} x {vh}")
+def lut_range(lut):
+    """The range of a color map. A categorical one can have none."""
+    points = list(lut.RGBPoints)
+    return (points[0], points[-4]) if points else None
 
 
 def print_colorbars(colorbars):
-    """Print a summary table of discovered colorbars (for --list-colorbars)."""
-    if not colorbars:
-        print("No colorbars found.")
-        return
-    print(f"  {'#':>3}  {'Array':<30}  {'Field':<8}  Current range")
-    print(f"  {'---':>3}  {'-'*30}  {'-'*8}  {'-'*20}")
-    for i, cb in enumerate(colorbars):
-        try:
-            pts = list(cb['lut'].RGBPoints)
-            range_str = f"[{pts[0]:.6g}, {pts[-4]:.6g}]" if pts else "(unknown)"
-        except Exception:
-            range_str = "(unknown)"
-        first = next(j for j, other in enumerate(colorbars) if other['lut'] == cb['lut'])
-        if first < i:
-            range_str += f"  (color map of {first+1})"
-        elif _lut_name(cb['lut']).startswith('Separate_'):
-            range_str += "  (separate color map)"
-        print(f"  {i+1:>3}  {cb['array_name']:<30}  {cb['field_assoc']:<8}  {range_str}")
+    """Print the colorbars (--list-colorbars)."""
+    rows, owners = [], {}
+    for n, cb in colorbars.items():
+        current = lut_range(cb.lut)
+        text = "[{:.6g}, {:.6g}]".format(*current) if current else "(unknown)"
+        owner = owners.setdefault(cb.lut.GetGlobalIDAsString(), n)
+        lut_name = servermanager.ProxyManager().GetProxyName('lookup_tables', cb.lut)
+        if owner != n:
+            text += f"  (color map of {owner})"
+        elif lut_name.startswith('Separate_'):
+            text += "  (separate color map)"
+        rows.append((cb.array_name, cb.field_assoc, text))
+    print_table('colorbars', [('Array', 30), ('Field', 8), ('Current range', 20)], rows)
+
+
+def colormap_names():
+    """The names of all color map presets."""
+    presets = servermanager.vtkSMTransferFunctionPresets.GetInstance()
+    return [presets.GetPresetName(i) for i in range(presets.GetNumberOfPresets())]
 
 
 def print_colormaps():
-    """Print a sorted, numbered list of all ParaView colormap preset names (for --list-colormaps)."""
-    from paraview import servermanager
-    presets = servermanager.vtkSMTransferFunctionPresets.GetInstance()
-    names = sorted(presets.GetPresetName(i) for i in range(presets.GetNumberOfPresets()))
-    if not names:
-        print("No colormap presets found.")
-        return
-    col_w = max(len(n) for n in names)
-    n_cols = max(1, min(3, 120 // (col_w + 8)))
+    """Print the sorted preset names in up to three columns (--list-colormaps)."""
+    names = sorted(colormap_names())
+    width = max(map(len, names))
+    n_columns = max(1, min(3, 120 // (width + 8)))
     print(f"Available colormaps ({len(names)} total):")
-    for i in range(0, len(names), n_cols):
-        row = names[i:i + n_cols]
-        parts = [f"  {i + j + 1:>3}  {name:<{col_w}}" for j, name in enumerate(row)]
-        print("".join(parts).rstrip())
+    cells = [f"  {i:>3}  {name:<{width}}" for i, name in enumerate(names, 1)]
+    for i in range(0, len(cells), n_columns):
+        print("".join(cells[i:i + n_columns]).rstrip())
 
 
-def _shown_component(lut, n_components, rep, field_assoc):
-    """The component by which rep, colored through lut, draws an array with n_components, for
-    GetComponentRange: -1 is the magnitude (for a scalar, its value). A lut keeps its selected
-    component also for an array that lacks it. ParaView 6.2 then draws the magnitude for point
-    data on surfaces, lines and points by default, otherwise the last component (checked by
-    rendering, except for volumes)."""
+def validate_colorbar_args(args, n_colorbars):
+    """Check the indices of the --cb-* options and their combinations."""
+    modes = {'--cb-range': {item[0] for item in args.cb_range},
+             '--cb-data-range-all': set(args.cb_data_range_all),
+             '--cb-data-range-clamp': set(args.cb_data_range_clamp),
+             '--cb-data-range-grow': set(args.cb_data_range_grow)}
+    for (flag_a, a), (flag_b, b) in itertools.combinations(modes.items(), 2):
+        if a & b:
+            raise SystemExit(f"error: colorbar index {sorted(a & b)} appears in both "
+                             f"{flag_a} and {flag_b}")
+
+    data_all, sym = modes['--cb-data-range-all'], set(args.cb_sym)
+    without_data_range = sym.difference(data_all, args.cb_data_range_clamp,
+                                        args.cb_data_range_grow)
+    if without_data_range:
+        raise SystemExit(f"error: --cb-sym {sorted(without_data_range)}: each index must also "
+                         f"appear in a --cb-data-range-* flag")
+
+    shared = set()
+    for group in args.cb_share:
+        members = set(group)
+        if len(members) < 2:
+            raise SystemExit(f"error: --cb-share {group}: needs at least two different indices")
+        if members - data_all:
+            raise SystemExit(f"error: --cb-share {sorted(members - data_all)}: each index must "
+                             f"also appear in --cb-data-range-all")
+        if members & shared:
+            raise SystemExit(f"error: colorbar index {sorted(members & shared)} appears in two "
+                             f"--cb-share groups")
+        if members & sym and members - sym:
+            raise SystemExit(f"error: --cb-share {sorted(members)}: --cb-sym is missing for "
+                             f"{sorted(members - sym)}; give it for all colorbars of the group "
+                             f"or for none")
+        shared |= members
+
+    # --cb-sym and --cb-share indices are also in modes
+    indices = {**modes,
+               '--cb-colormap': {item[0] for item in args.cb_colormap},
+               '--cb-discretize': {item[0] for item in args.cb_discretize},
+               '--cb-title': {item[0] for item in args.cb_title}}
+    for flag, numbers in indices.items():
+        for n in sorted(numbers):
+            check_index(flag, 'colorbar', n, n_colorbars)
+
+
+def apply_colorbar_appearance(args, colorbars, views):
+    """Apply --cb-colormap, --cb-discretize and --cb-title."""
+    presets = {name.lower(): name for name in colormap_names()} if args.cb_colormap else {}
+    for n, name in args.cb_colormap:
+        if name.lower() not in presets:
+            raise SystemExit(f"error: --cb-colormap: unknown colormap preset '{name}' "
+                             f"(see --list-colormaps)")
+        colorbars[n].lut.ApplyPreset(presets[name.lower()], True)   # True: keep the range
+
+    for n, steps in args.cb_discretize:
+        colorbars[n].lut.Discretize = 1
+        colorbars[n].lut.NumberOfTableValues = steps
+
+    for n, title in args.cb_title:
+        bars = [bar for view in views for bar in scalar_bars(view)
+                if bar.LookupTable == colorbars[n].lut]
+        for bar in bars:
+            bar.Title = title
+        if not bars:
+            warn(f"colorbar {n}: no scalar bar is shown for '{colorbars[n].array_name}'; "
+                 f"--cb-title ignored")
+
+
+# -- Data ranges --
+
+def shown_component(lut, n_components, rep, field_assoc):
+    """The component by which rep draws an array with n_components, for GetComponentRange: -1 is
+    the magnitude, or the value of a scalar. For a selected component that the array lacks,
+    ParaView 6.2 draws the magnitude of point data on surfaces, lines and points, otherwise the
+    last component (not checked for volumes)."""
     if n_components == 1 or lut.VectorMode != 'Component':
         return -1
     if lut.VectorComponent < n_components:
@@ -963,978 +1152,493 @@ def _shown_component(lut, n_components, rep, field_assoc):
     return -1 if magnitude else n_components - 1
 
 
-def _get_data_range_at_time(cb, views, t):
-    """Return (min, max) of what cb shows of its array (a component or the magnitude) at
-    time t across all visible representations colored by that array through cb's LUT, or
-    None if no range could be found."""
+def colorbar_range_at(cb, t):
+    """The range of what the colorbar cb shows at time t, over all its sources, or None."""
+    getter = _ATTRIBUTE_INFO.get(cb.field_assoc)
+    if getter is None:
+        return None
     GetAnimationScene().TimeKeeper.Time = t
-    lo, hi = float('inf'), float('-inf')
-    array_name = cb['array_name']
-    field_assoc = cb['field_assoc']
-    sources = list(GetSources().items())
+    ranges = []
+    for name, source, rep in cb.sources:
+        try:
+            source.UpdatePipeline(t)
+            array = getattr(source.GetDataInformation(), getter)().GetArrayInformation(
+                cb.array_name)
+            if array is not None:
+                ranges.append(array.GetComponentRange(shown_component(
+                    cb.lut, array.GetNumberOfComponents(), rep, cb.field_assoc)))
+        except Exception as e:
+            warn(f"cannot read range of '{cb.array_name}' from '{name}': {e}")
+    return union_of(ranges)
+
+
+def colorbar_range(cb):
+    """The range of what the colorbar cb shows over all time steps, or None."""
+    time_keeper = GetAnimationScene().TimeKeeper
+    times = list(time_keeper.TimestepValues) or [time_keeper.Time]
+    with restored_time():
+        return union_of([colorbar_range_at(cb, t) for t in times])
+
+
+def set_lut_range(lut, lo, hi):
+    """Set the range of a color map, and keep ParaView from changing it with the time."""
+    lut.AutomaticRescaleRangeMode = "Never"
+    lut.RescaleTransferFunction(lo, hi)
+
+
+def update_colorbar_data_ranges(views, t):
+    """Set the Min/Max text of the colorbars in views to the data at time t. A render updates
+    this text only after drawing it."""
     for view in views:
-        if not view.IsA("vtkSMRenderViewProxy"):
-            continue
-        for (source_name, _id), source in sources:
-            rep = existing_representation(source, view)
-            if rep is None:
-                continue
-            try:
-                if not rep.Visibility:
-                    continue
-                color_array = rep.ColorArrayName
-                lut = rep.LookupTable
-            except AttributeError:
-                continue
-            if (not color_array or color_array[1] != array_name
-                    or color_array[0] != field_assoc or lut != cb['lut']):
-                continue
-            try:
-                source.UpdatePipeline(t)
-                info = source.GetDataInformation()
-                if field_assoc == 'POINTS':
-                    arr_info = info.GetPointDataInformation().GetArrayInformation(array_name)
-                elif field_assoc == 'CELLS':
-                    arr_info = info.GetCellDataInformation().GetArrayInformation(array_name)
-                else:
-                    arr_info = None
-                if arr_info is not None:
-                    r = arr_info.GetComponentRange(_shown_component(
-                        cb['lut'], arr_info.GetNumberOfComponents(), rep, field_assoc))
-                    lo = min(lo, r[0])
-                    hi = max(hi, r[1])
-            except Exception as e:
-                warn(f"cannot read range of '{array_name}' from '{source_name}': {e}")
-    return None if lo == float('inf') else (lo, hi)
+        if any(bar.Visibility and bar.DrawDataRange for bar in scalar_bars(view)):
+            for rep, source, _ in drawn_representations(view):
+                if hasattr(rep.SMProxy, 'UpdateScalarBarRange'):
+                    source.UpdatePipeline(t)
+                    rep.SMProxy.UpdateScalarBarRange(view.SMProxy, False)
 
 
-def _get_global_data_range(cb, views):
-    """Return global (min, max) of cb's array over all animation time steps, or None."""
-    scene = GetAnimationScene()
-    saved_time = scene.TimeKeeper.Time
-    times = list(scene.TimeKeeper.TimestepValues) or [saved_time]
-    glo, ghi = float('inf'), float('-inf')
-    for t in times:
-        r = _get_data_range_at_time(cb, views, t)
-        if r is None:
-            continue
-        glo = min(glo, r[0])
-        ghi = max(ghi, r[1])
-    scene.TimeKeeper.Time = saved_time
-    return None if glo == float('inf') else (glo, ghi)
-
-
-def apply_colorbar_colormaps(args, colorbars):
-    """
-    Apply --cb-colormap presets.  Called before limit-setting so that any
-    range override (--cb-range / --cb-data-range-*) wins over the preset's
-    default scalar range.
-
-    Preset names are matched case-insensitively against the installed ParaView
-    presets.
-    """
-    if not args.cb_colormap:
-        return
-
-    # Build a case-insensitive lookup map from the installed presets once.
-    from paraview import servermanager
-    _presets = servermanager.vtkSMTransferFunctionPresets.GetInstance()
-    preset_map = {
-        _presets.GetPresetName(i).lower(): _presets.GetPresetName(i)
-        for i in range(_presets.GetNumberOfPresets())
-    }
-
-    for item in args.cb_colormap:
-        n, user_name = int(item[0]), item[1]
-        matched = preset_map.get(user_name.lower())
-        if matched is None:
-            raise SystemExit(
-                f"error: --cb-colormap: unknown colormap preset '{user_name}'.\n"
-                f"  Use any ParaView preset name (case-insensitive). "
-                f"Check the ParaView color map editor for valid names."
-            )
-        lut = colorbars[n - 1]['lut']
-        # rescale=True keeps the current scalar range after applying the preset
-        lut.ApplyPreset(matched, True)
-
-
-def apply_colorbar_discretize(args, colorbars):
-    """
-    Apply --cb-discretize: enable discrete color banding on the chosen LUTs.
-
-    Sets the LUT's Discretize flag and NumberOfTableValues so the colormap is
-    divided into the requested number of uniform color bands.
-    """
-    if not args.cb_discretize:
-        return
-    for item in args.cb_discretize:
-        n, steps = int(item[0]), int(item[1])
-        lut = colorbars[n - 1]['lut']
-        lut.Discretize = 1
-        lut.NumberOfTableValues = steps
-
-
-def validate_colorbar_args(args, n_colorbars):
-    """Validate all --cb-* argument combinations. Raises SystemExit on error."""
-    cb_range_indices = set()
-    for item in (args.cb_range or []):
-        try:
-            cb_range_indices.add(int(item[0]))
-        except (ValueError, IndexError):
-            raise SystemExit(f"error: --cb-range: N must be an integer, got {item[0]!r}")
-        try:
-            lo, hi = float(item[1]), float(item[2])
-        except (ValueError, IndexError):
-            raise SystemExit(
-                f"error: --cb-range: MIN and MAX must be numbers, got {item[1:3]!r}")
-        if not lo < hi:
-            raise SystemExit(f"error: --cb-range: MIN must be less than MAX, got {lo} {hi}")
-
-    data_all   = set(args.cb_data_range_all)
-    data_clamp = set(args.cb_data_range_clamp)
-    data_grow  = set(args.cb_data_range_grow)
-    sym        = set(args.cb_sym)
-    all_data   = data_all | data_clamp | data_grow
-
-    # Same index in more than one mode is a conflict
-    mode_sets  = [cb_range_indices, data_all, data_clamp, data_grow]
-    mode_names = ['--cb-range', '--cb-data-range-all', '--cb-data-range-clamp', '--cb-data-range-grow']
-    for i in range(len(mode_sets)):
-        for j in range(i + 1, len(mode_sets)):
-            overlap = mode_sets[i] & mode_sets[j]
-            if overlap:
-                raise SystemExit(
-                    f"error: colorbar index {sorted(overlap)} appears in both "
-                    f"{mode_names[i]} and {mode_names[j]}"
-                )
-
-    # --cb-sym requires a data-range mode
-    orphan = sym - all_data
-    if orphan:
-        raise SystemExit(
-            f"error: --cb-sym {sorted(orphan)}: each index must also appear in a "
-            f"--cb-data-range-* flag"
-        )
-
-    # --cb-share: groups of at least two static data ranges, no colorbar in two groups
-    shared = set()
-    for group in (args.cb_share or []):
-        members = set(group)
-        if len(members) < 2:
-            raise SystemExit(f"error: --cb-share {group}: needs at least two different indices")
-        if members - data_all:
-            raise SystemExit(
-                f"error: --cb-share {sorted(members - data_all)}: each index must also appear in "
-                f"--cb-data-range-all"
-            )
-        if members & shared:
-            raise SystemExit(
-                f"error: colorbar index {sorted(members & shared)} appears in two "
-                f"--cb-share groups"
-            )
-        if members & sym and members - sym:
-            raise SystemExit(
-                f"error: --cb-share {sorted(members)}: --cb-sym is missing for "
-                f"{sorted(members - sym)}; give it for all colorbars of the group or for none"
-            )
-        shared |= members
-
-    # Index bounds (includes --cb-colormap and --cb-discretize indices)
-    colormap_indices = set()
-    for item in (args.cb_colormap or []):
-        try:
-            colormap_indices.add(int(item[0]))
-        except (ValueError, IndexError):
-            raise SystemExit(f"error: --cb-colormap: N must be an integer, got {item[0]!r}")
-
-    discretize_indices = set()
-    for item in (args.cb_discretize or []):
-        try:
-            discretize_indices.add(int(item[0]))
-        except (ValueError, IndexError):
-            raise SystemExit(f"error: --cb-discretize: N must be an integer, got {item[0]!r}")
-        try:
-            steps = int(item[1])
-        except (ValueError, IndexError):
-            raise SystemExit(f"error: --cb-discretize: STEPS must be an integer, got {item[1]!r}")
-        if steps < 2:
-            raise SystemExit(f"error: --cb-discretize: STEPS must be >= 2, got {steps}")
-
-    title_indices = set()
-    for item in (args.cb_title or []):
-        try:
-            title_indices.add(int(item[0]))
-        except (ValueError, IndexError):
-            raise SystemExit(f"error: --cb-title: N must be an integer, got {item[0]!r}")
-
-    for n in sorted(cb_range_indices | all_data | sym | colormap_indices | discretize_indices
-                    | title_indices):
-        if n < 1 or n > n_colorbars:
-            raise SystemExit(
-                f"error: colorbar index {n} out of range "
-                f"(found {n_colorbars} colorbar{'s' if n_colorbars != 1 else ''})"
-            )
-
-
-def _disable_auto_rescale(lut):
-    """
-    Force the LUT's AutomaticRescaleRangeMode to "Never".
-
-    Without this, a state file that sets the mode to "Clamp"/"Grow and update
-    every timestep" causes ParaView to re-rescale the LUT on every timestep
-    change, overwriting any range we set via --cb-range / --cb-data-range-*.
-    """
-    try:
-        lut.AutomaticRescaleRangeMode = "Never"
-    except (AttributeError, ValueError):
-        pass
-
+# -- Static ranges: --cb-range, --cb-data-range-all, --cb-share --
 
 def share_ranges(ranges, groups):
-    """Replace the range (min, max) of every colorbar of a group by the union of the ranges of
-    the group. ranges = {colorbar index: (min, max) or None}, modified in place."""
-    for group in groups:
-        known = [ranges[n] for n in group if ranges[n] is not None]
-        if known:
-            union = (min(r[0] for r in known), max(r[1] for r in known))
-            ranges.update((n, union) for n in group)
+    """ranges = {n: range} with the range of each colorbar in a group replaced by the union of
+    the group."""
+    return {**ranges, **{n: union_of(ranges[m] for m in group) for group in groups for n in group}}
 
 
-def _warn_unless_common_range(group, requested, per_frame, colorbars):
-    """Warn when the colorbars of a --cb-share group don't show the range of the group, because
-    a colorbar outside the group needs another range on the same color map, or because ParaView
-    changed the range. requested = {colorbar index: (min, max)} of the static ranges."""
+def apply_static_colorbar_ranges(args, colorbars):
+    """Apply --cb-range and --cb-data-range-all, the latter with --cb-share and --cb-sym."""
+    applied = {}   # {n: range}, in the order applied
+
+    def set_range(n, lo, hi):
+        set_lut_range(colorbars[n].lut, lo, hi)
+        applied[n] = (lo, hi)
+
+    for n, lo, hi in args.cb_range:
+        set_range(n, lo, hi)
+
+    own = {n: colorbar_range(colorbars[n]) for n in args.cb_data_range_all}
+    ranges = share_ranges(own, args.cb_share)
+    # Groups last: their range wins over that of another colorbar with the same color map
+    shared = {n for group in args.cb_share for n in group}
+    for n in sorted(ranges, key=lambda n: n in shared):
+        if own[n] is None:
+            warn(f"colorbar {n}: no data range found for '{colorbars[n].array_name}'; "
+                 + ("range left as in state" if ranges[n] is None
+                    else "using the range of its --cb-share group"))
+        if ranges[n] is not None:
+            set_range(n, *(apply_sym(*ranges[n]) if n in args.cb_sym else ranges[n]))
+
+    per_frame = {*args.cb_data_range_clamp, *args.cb_data_range_grow}
+    for group in args.cb_share:
+        if group[0] in applied:
+            warn_unless_common_range(group, applied, per_frame, colorbars)
+    warn_replaced_static_ranges(applied, per_frame, shared, colorbars)
+
+
+def warn_unless_common_range(group, applied, per_frame, colorbars):
+    """Warn when the colorbars of a --cb-share group don't show the range of the group: another
+    colorbar needs a different range on the same color map, or ParaView changed the range."""
     flag = f"--cb-share {' '.join(map(str, group))}"
-    lo, hi = requested[group[0]]
-    luts = [colorbars[n - 1]['lut'] for n in group]
-    conflict = False
-    for n in sorted((set(requested) | per_frame) - set(group)):
-        if colorbars[n - 1]['lut'] not in luts:
+    lo, hi = applied[group[0]]
+    luts = [colorbars[n].lut for n in group]
+    replaced = False
+    for n in sorted({*applied, *per_frame}.difference(group)):
+        if colorbars[n].lut not in luts:
             continue
         if n in per_frame:
             warn(f"{flag}: colorbar {n} uses a color map of the group; its per-frame range "
                  f"replaces the common range")
-        elif requested[n] != (lo, hi):
-            a, b = requested[n]
+        elif applied[n] != (lo, hi):
+            a, b = applied[n]
             warn(f"{flag}: colorbar {n} uses a color map of the group, but its range would be "
                  f"[{a:.6g}, {b:.6g}] instead of [{lo:.6g}, {hi:.6g}]; a color map has only one "
                  f"range")
-            conflict = True
-    if conflict:
+            replaced = True
+    if replaced:
         return
 
-    # A categorical color map can have no points, and then has no range
-    points = {n: list(colorbars[n - 1]['lut'].RGBPoints) for n in sorted(set(group))}
-    ranges = {n: (p[0], p[-4]) for n, p in points.items() if p}
+    ranges = {n: lut_range(colorbars[n].lut) for n in sorted(set(group))}
+    ranges = {n: r for n, r in ranges.items() if r}
     tol = 1e-9 * max(abs(lo), abs(hi))
-    if any(max(r[i] for r in ranges.values()) - min(r[i] for r in ranges.values()) > tol
-           for i in (0, 1) if ranges):
+    if any(max(bounds) - min(bounds) > tol for bounds in zip(*ranges.values())):
         found = ", ".join(f"colorbar {n} [{a:.6g}, {b:.6g}]" for n, (a, b) in ranges.items())
         warn(f"{flag}: the colorbars did not get one common range ({found}), e.g. because of a "
              f"log-scale color map and data <= 0")
 
 
-def _warn_color_map_reused(n, used, what='range'):
-    """Warn that colorbar n does not get its range, because colorbar used has the same LUT."""
+def warn_replaced_static_ranges(applied, per_frame, shared, colorbars):
+    """Warn about static ranges replaced by another colorbar with the same color map: by a
+    per-frame range, else by the static range applied last. warn_unless_common_range covers
+    the color maps of --cb-share groups."""
+    group_luts = [colorbars[n].lut for n in shared]
+    for n in applied:
+        lut = colorbars[n].lut
+        if lut in group_luts:
+            continue
+        dynamic = [m for m in sorted(per_frame) if colorbars[m].lut == lut]
+        used = dynamic[0] if dynamic else [m for m in applied if colorbars[m].lut == lut][-1]
+        if dynamic or applied[used] != applied[n]:
+            warn_color_map_reused(n, used, 'range')
+
+
+def warn_color_map_reused(n, used, what):
     warn(f"colorbar {n} uses the color map of colorbar {used}, which has only one range; the "
          f"{what} of colorbar {n} is ignored")
 
 
-def _warn_replaced_static_ranges(requested, per_frame, shared, colorbars):
-    """Warn about static ranges that another colorbar with the same LUT replaces: one with a
-    per-frame range, or else the last static one. requested = {colorbar index: (min, max)} in
-    the order applied. LUTs of --cb-share groups (indices shared) are left to
-    _warn_unless_common_range."""
-    lut = {n: colorbars[n - 1]['lut'] for n in [*requested, *per_frame, *shared]}
-    group_luts = [lut[n] for n in shared]
-    for n in requested:
-        if lut[n] in group_luts:
-            continue
-        later = [m for m in sorted(per_frame) if lut[m] == lut[n]]
-        used = later[0] if later else [m for m in requested if lut[m] == lut[n]][-1]
-        if later or requested[used] != requested[n]:
-            _warn_color_map_reused(n, used)
+# -- Per-frame ranges: --cb-data-range-clamp, --cb-data-range-grow --
 
+def compute_colorbar_ranges(args, colorbars, times, at_time=None):
+    """The per-frame ranges for apply_ranges, from the data at range_times(times, at_time). Of
+    several colorbars with one color map, the first gets its ranges."""
+    modes = {**dict.fromkeys(args.cb_data_range_clamp, 'clamp'),
+             **dict.fromkeys(args.cb_data_range_grow, 'grow')}
+    for n in modes:   # the data ranges are read at changing times
+        colorbars[n].lut.AutomaticRescaleRangeMode = "Never"
 
-def apply_static_colorbar_limits(args, colorbars, views):
-    """Apply --cb-range and --cb-data-range-all; --cb-share merges the latter per group."""
-    sym = set(args.cb_sym)
-    groups = args.cb_share or []
-    requested = {}   # {colorbar index: (min, max)}
-
-    for item in (args.cb_range or []):
-        n, lo, hi = int(item[0]), float(item[1]), float(item[2])
-        lut = colorbars[n - 1]['lut']
-        _disable_auto_rescale(lut)
-        lut.RescaleTransferFunction(lo, hi)
-        requested[n] = (lo, hi)
-
-    ranges = {n: _get_global_data_range(colorbars[n - 1], views) for n in args.cb_data_range_all}
-    without_data = {n for n, r in ranges.items() if r is None}
-    share_ranges(ranges, groups)
-    # Group members last: colorbars of point and cell arrays with the same name use one color
-    # map, and a colorbar outside the group must not overwrite the group's range
-    shared = {n for group in groups for n in group}
-    for n in sorted(ranges, key=lambda n: n in shared):
-        r = ranges[n]
-        array_name = colorbars[n - 1]['array_name']
-        if r is None:
-            warn(f"colorbar {n}: no data range found for '{array_name}'; range left as in state")
-            continue
-        if n in without_data:
-            warn(f"colorbar {n}: no data range found for '{array_name}'; using the range of "
-                 f"its --cb-share group")
-        lo, hi = r
-        if n in sym:
-            lo, hi = apply_sym(lo, hi)
-        lut = colorbars[n - 1]['lut']
-        _disable_auto_rescale(lut)
-        lut.RescaleTransferFunction(lo, hi)
-        requested[n] = (lo, hi)
-
-    per_frame = set(args.cb_data_range_clamp) | set(args.cb_data_range_grow)
-    for group in groups:
-        if group[0] in requested:
-            _warn_unless_common_range(group, requested, per_frame, colorbars)
-    _warn_replaced_static_ranges(requested, per_frame, shared, colorbars)
-
-
-def _lut_name(lut):
-    """The name lut is registered under (a separate color map has a name of its own)."""
-    from paraview import servermanager
-    return servermanager.ProxyManager().GetProxyName('lookup_tables', lut)
-
-
-def precompute_dynamic_colorbar_ranges(args, colorbars, views, animation_scene, frame_times,
-                                       at_time=None):
-    """
-    Pre-compute per-frame LUT ranges for --cb-data-range-clamp and --cb-data-range-grow.
-
-    Returns None if no dynamic colorbars are requested; otherwise a dict:
-        { LUT registration name: [[t, lo, hi], ...] }   (one entry per frame, sorted by t)
-    Point and cell arrays with the same name use one LUT; the first colorbar's ranges win.
-
-    at_time (a screenshot time outside frame_times): clamp uses only at_time, grow the
-    frames before at_time and at_time, so the last entry is the range at at_time.
-    """
-    clamp   = set(args.cb_data_range_clamp)
-    grow    = set(args.cb_data_range_grow)
-    sym     = set(args.cb_sym)
-    dynamic = clamp | grow
-    if not dynamic:
-        return None
-
-    saved_time = animation_scene.TimeKeeper.Time
-    ranges  = {}   # {LUT registration name: [[t, lo, hi], ...]}
-    owners  = {}   # {LUT registration name: n of the colorbar its ranges are from}
-    skipped = {}   # {n: number of frames without a range}
-
-    for n in dynamic:
-        _disable_auto_rescale(colorbars[n - 1]['lut'])
-
-    for n in sorted(dynamic):
-        cb = colorbars[n - 1]
-        lut_name = _lut_name(cb['lut'])
-        if lut_name in owners:
-            if at_time is None:   # the call for a screenshot time comes second
-                _warn_color_map_reused(n, owners[lut_name], 'per-frame range')
-            continue
-        entries = []
-        for t in _frames_up_to(frame_times, at_time, n in grow):
-            r = _get_data_range_at_time(cb, views, t)
-            if r is None:
-                skipped[n] = skipped.get(n, 0) + 1
+    per_frame, owners = [], {}   # owners: {global id of the color map: n}
+    with restored_time():
+        for n, mode in sorted(modes.items()):
+            cb = colorbars[n]
+            lut_id = cb.lut.GetGlobalIDAsString()
+            if lut_id in owners:
+                if at_time is None:   # warn only for the frames, not again for a screenshot
+                    warn_color_map_reused(n, owners[lut_id], 'per-frame range')
                 continue
-            entries.append([t, r[0], r[1]])
-        if n in grow:
-            entries = grow_entries(entries)
-        if n in sym:
-            entries = [[t, *apply_sym(lo, hi)] for t, lo, hi in entries]
-        if entries:
-            ranges[lut_name] = entries
-            owners[lut_name] = n
-
-    animation_scene.TimeKeeper.Time = saved_time
-    for n in sorted(skipped):
-        arr = colorbars[n - 1]['array_name']
-        if n not in owners.values():
-            warn(f"colorbar {n}: no data range found for '{arr}'; range left as in state")
-        else:
-            warn(f"colorbar {n}: no data range found for '{arr}' in {skipped[n]} frame(s); "
-                 f"those frames skipped")
-    return ranges
-
-
-# -- Per-frame ranges shared by colorbars and plots (one animation cue) --
-
-def _frames_up_to(frame_times, at_time, grow):
-    """The times a range is computed at: frame_times, or for a screenshot time at_time
-    outside them, at_time alone (grow: the frames before at_time, then at_time)."""
-    if at_time is None:
-        return list(frame_times)
-    return [t for t in frame_times if t < at_time] + [at_time] if grow else [at_time]
-
-
-def grow_entries(entries):
-    """For [[t, lo, hi], ...] sorted by t, return the running [[t, min lo, max hi], ...]
-    (the range never shrinks). The input is not modified."""
-    out = []
-    for t, lo, hi in entries:
-        if out:
-            lo, hi = min(out[-1][1], lo), max(out[-1][2], hi)
-        out.append([t, lo, hi])
-    return out
-
-
-def apply_dynamic_ranges_at_time(dynamic, t):
-    """
-    Apply the precomputed per-frame ranges at time t (nearest-time entry).
-
-    dynamic = {'colorbars': {LUT registration name: [[t, lo, hi], ...]},
-               'plots': [{'view': registration name, 'axis': 'Left', 'log': bool,
-                          'entries': [[t, lo, hi], ...]}, ...]}
-
-    The source of this function is also embedded in the animation cue script
-    (build_dynamic_cue), so it must be self-contained: no module-level names.
-    """
-    from paraview import servermanager
-    from paraview.simple import FindView
-    for lut_name, entries in dynamic.get('colorbars', {}).items():
-        best = min(entries, key=lambda e: abs(e[0] - t))
-        lut = servermanager.ProxyManager().GetProxy('lookup_tables', lut_name)
-        lut.RescaleTransferFunction(best[1], best[2])
-    for plot in dynamic.get('plots', []):
-        view = FindView(plot['view'])
-        if view is None:
-            continue
-        best = min(plot['entries'], key=lambda e: abs(e[0] - t))
-        axis = plot['axis']
-        setattr(view, axis + 'AxisUseCustomRange', 1)
-        setattr(view, axis + 'AxisRangeMinimum', best[1])
-        setattr(view, axis + 'AxisRangeMaximum', best[2])
-
-
-def build_dynamic_cue(dynamic, animation_scene):
-    """
-    Register one PythonAnimationCue that applies the precomputed per-frame colorbar and
-    plot ranges (see apply_dynamic_ranges_at_time) on every tick.
-    Returns the cue proxy; remove it from animation_scene.Cues after SaveAnimation.
-    """
-    # The cue script runs in its own context: embed the data and the apply function.
-    cue_script = f"""\
-import json as _json
-_dynamic = _json.loads({json.dumps(dynamic)!r})
-
-{inspect.getsource(apply_dynamic_ranges_at_time)}
-
-def start_cue(self):
-    pass
-
-def tick(self):
-    from paraview.simple import GetAnimationScene
-    apply_dynamic_ranges_at_time(_dynamic, GetAnimationScene().TimeKeeper.Time)
-
-def end_cue(self):
-    pass
-"""
-    cue = PythonAnimationCue()
-    cue.Script = cue_script
-    animation_scene.Cues.append(cue)
-    return cue
-
-
-def add_data_range_cue(views, animation_scene):
-    """Register a PythonAnimationCue that calls update_colorbar_data_ranges on every tick, i.e.
-    before each saved frame, for the views with a visible colorbar that draws its data range.
-    Without such a view, nothing is registered."""
-    ids = [view.GetGlobalID() for view in views
-           if any(rep.GetXMLName() == 'ScalarBarWidgetRepresentation' and rep.Visibility
-                  and rep.DrawDataRange for rep in view.Representations)]
-    if not ids:
-        return
-    cue = PythonAnimationCue()
-    # This module is in sys.modules under its name (see run_as_module)
-    cue.Script = f"""\
-def start_cue(self):
-    pass
-
-def tick(self):
-    from paraview.simple import GetAnimationScene, GetRenderViews
-    from {__name__} import update_colorbar_data_ranges
-    views = [view for view in GetRenderViews() if view.GetGlobalID() in {ids}]
-    update_colorbar_data_ranges(views, GetAnimationScene().TimeKeeper.Time)
-
-def end_cue(self):
-    pass
-"""
-    animation_scene.Cues.append(cue)
+            entries = collect_entries(
+                functools.partial(colorbar_range_at, cb), range_times(times, at_time, mode),
+                f"colorbar {n} ('{cb.array_name}')")
+            if mode == 'grow':
+                entries = grow_entries(entries)
+            if n in args.cb_sym:
+                entries = [[t, *apply_sym(lo, hi)] for t, lo, hi in entries]
+            if entries:
+                owners[lut_id] = n
+                per_frame.append((functools.partial(set_lut_range, cb.lut), entries))
+    return per_frame
 
 
 # ----------------------------------------------------------------
-# Plots (chart views): axis ranges, log scale, titles
+# Plots (--plot-*). plots is a dict {n: chart view} with n from 1.
 # ----------------------------------------------------------------
 
 _AXIS_ALIASES = {'x': 'Bottom', 'bottom': 'Bottom', 'y': 'Left', 'left': 'Left',
                  'top': 'Top', 'right': 'Right'}
-_AXES = ('Bottom', 'Left', 'Right', 'Top')
+
+# The values of SeriesPlotCorner that plot a series against an axis: 0 = bottom left,
+# 1 = bottom right, 2 = top right, 3 = top left
+_AXIS_CORNERS = {'Bottom': ('0', '1'), 'Left': ('0', '3'), 'Right': ('1', '2'), 'Top': ('2', '3')}
 
 
 def normalize_axis(name):
-    """Map x/y/bottom/left/top/right (case-insensitive) to the ParaView axis name.
-    Raises SystemExit on an unknown name."""
+    """The ParaView axis name for x, y, bottom, left, top or right (case-insensitive)."""
     try:
-        return _AXIS_ALIASES[str(name).strip().lower()]
+        return _AXIS_ALIASES[name.strip().lower()]
     except KeyError:
-        raise SystemExit(f"error: unknown plot axis {name!r} "
-                         f"(use one of: x, y, bottom, left, right, top)")
+        raise argparse.ArgumentTypeError(
+            f"unknown plot axis {name!r} (use one of: {', '.join(_AXIS_ALIASES)})")
+
+
+def normalize_title(text):
+    """text, or '' (no title) if it is blank."""
+    return text if text.strip() else ''
 
 
 def enumerate_plots(views):
-    """Return the chart views (those with axis properties) in the given order."""
+    """The chart views, i.e. those with axis properties."""
     return [v for v in views if 'LeftAxisUseCustomRange' in v.ListProperties()]
 
 
 def print_plots(plots):
-    """Print a summary of the plots (for --list-plots)."""
+    """Print the plots and their axes (--list-plots)."""
     if not plots:
         print("No plots found.")
-        return
-    for i, view in enumerate(plots):
-        title = getattr(view, 'ChartTitle', '')
-        print(f"  {i+1:>3}  {view.GetXMLName():<20}  title: {title!r}")
-        for ax in _AXES:
-            custom = bool(getattr(view, ax + 'AxisUseCustomRange', False))
-            lo = getattr(view, ax + 'AxisRangeMinimum', 0.0)
-            hi = getattr(view, ax + 'AxisRangeMaximum', 0.0)
-            log = bool(getattr(view, ax + 'AxisLogScale', False))
-            print(f"         {ax:<7} custom {'on' if custom else 'off':<3}  "
-                  f"[{lo:.6g}, {hi:.6g}]  log {'on' if log else 'off'}")
-
-
-def normalize_title(text):
-    """A blank (empty or whitespace-only) title text means "clear the title" -> "".
-    pvbatch on Windows cannot receive an empty argument, so a single space is the way to
-    clear a title there. Non-blank text is returned unchanged."""
-    return '' if not text.strip() else text
-
-
-def _plot_index(flag, text, n_plots):
-    try:
-        n = int(text)
-    except (TypeError, ValueError):
-        raise SystemExit(f"error: {flag}: N must be an integer, got {text!r}")
-    if n < 1 or n > n_plots:
-        raise SystemExit(f"error: {flag}: plot index {n} out of range "
-                         f"(found {n_plots} plot{'s' if n_plots != 1 else ''})")
-    return n
-
-
-def _plot_number(flag, text):
-    try:
-        return float(text)
-    except (TypeError, ValueError):
-        raise SystemExit(f"error: {flag}: MIN and MAX must be numbers, got {text!r}")
+    for n, view in plots.items():
+        print(f"  {n:>3}  {view.GetXMLName():<20}  title: {getattr(view, 'ChartTitle', '')!r}")
+        for axis in _AXIS_CORNERS:
+            custom = 'on' if getattr(view, axis + 'AxisUseCustomRange', False) else 'off'
+            lo = getattr(view, axis + 'AxisRangeMinimum', 0.0)
+            hi = getattr(view, axis + 'AxisRangeMaximum', 0.0)
+            log = 'on' if getattr(view, axis + 'AxisLogScale', False) else 'off'
+            print(f"         {axis:<7} custom {custom:<3}  [{lo:.6g}, {hi:.6g}]  log {log}")
 
 
 def build_plot_specs(args, n_plots):
-    """Validate the --plot-* flags and return {(n, axis): spec}. spec is
-    {'mode': 'fixed'|'all'|'grow'|'auto'|None, 'min', 'max', 'sym', 'log', 'title'}.
-    Plot-title indices are validated here too (see build_chart_titles)."""
+    """Check the --plot-* options and merge them per axis: {(n, axis): {'mode': 'fixed', 'all',
+    'grow', 'auto' or None, 'min', 'max', 'sym', 'log', 'title'}}. None: as in the state."""
     specs = {}
 
-    def spec(flag, n_text, axis_text):
-        n = _plot_index(flag, n_text, n_plots)
-        key = (n, normalize_axis(axis_text))
-        return key, specs.setdefault(key, {'mode': None, 'min': None, 'max': None,
-                                           'sym': False, 'log': None, 'title': None})
+    def update(flag, n, axis, **values):
+        check_index(flag, 'plot', n, n_plots)
+        spec = specs.setdefault((n, axis), {'mode': None, 'min': None, 'max': None,
+                                            'sym': False, 'log': None, 'title': None})
+        if 'mode' in values and spec['mode'] not in (None, values['mode']):
+            raise SystemExit(f"error: plot {n} axis {axis}: {flag} conflicts with another range "
+                             f"mode ({spec['mode']}); use only one per axis")
+        spec.update(values)
 
-    def set_mode(flag, key, s, mode):
-        if s['mode'] is not None and s['mode'] != mode:
-            raise SystemExit(f"error: plot {key[0]} axis {key[1]}: {flag} conflicts with "
-                             f"another range mode ({s['mode']}); use only one per axis")
-        s['mode'] = mode
+    for n, axis, lo, hi in args.plot_range:
+        update('--plot-range', n, axis, mode='fixed', min=lo, max=hi)
+    for n, axis in args.plot_data_range_all:
+        update('--plot-data-range-all', n, axis, mode='all')
+    for n, axis in args.plot_data_range_grow:
+        update('--plot-data-range-grow', n, axis, mode='grow')
+    for n, axis in args.plot_auto:
+        update('--plot-auto', n, axis, mode='auto')
+    for n, axis in args.plot_sym:
+        update('--plot-sym', n, axis, sym=True)
+    for n, axis, log in args.plot_log:
+        update('--plot-log', n, axis, log=log)
+    for n, axis, title in args.plot_axis_title:
+        update('--plot-axis-title', n, axis, title=title)
+    for n, _ in args.plot_title:
+        check_index('--plot-title', 'plot', n, n_plots)
 
-    for item in (args.plot_range or []):
-        key, s = spec('--plot-range', item[0], item[1])
-        lo = _plot_number('--plot-range', item[2])
-        hi = _plot_number('--plot-range', item[3])
-        if not lo < hi:
-            raise SystemExit(f"error: --plot-range: MIN must be less than MAX, got {lo:g} {hi:g}")
-        set_mode('--plot-range', key, s, 'fixed')
-        s['min'], s['max'] = lo, hi
-    for flag, attr, mode in (('--plot-data-range-all', 'plot_data_range_all', 'all'),
-                             ('--plot-data-range-grow', 'plot_data_range_grow', 'grow'),
-                             ('--plot-auto', 'plot_auto', 'auto')):
-        for item in (getattr(args, attr) or []):
-            key, s = spec(flag, item[0], item[1])
-            set_mode(flag, key, s, mode)
-    for item in (args.plot_sym or []):
-        key, s = spec('--plot-sym', item[0], item[1])
-        s['sym'] = True
-    for item in (args.plot_log or []):
-        key, s = spec('--plot-log', item[0], item[1])
-        if item[2].lower() not in ('on', 'off'):
-            raise SystemExit(f"error: --plot-log: state must be on or off, got {item[2]!r}")
-        s['log'] = item[2].lower() == 'on'
-    for item in (args.plot_axis_title or []):
-        key, s = spec('--plot-axis-title', item[0], item[1])
-        s['title'] = normalize_title(item[2])
-    for item in (args.plot_title or []):
-        _plot_index('--plot-title', item[0], n_plots)
-
-    for key, s in specs.items():
-        if s['sym'] and s['mode'] not in ('all', 'grow'):
-            raise SystemExit(f"error: --plot-sym {key[0]} {key[1]}: needs "
-                             f"--plot-data-range-all or --plot-data-range-grow for the same axis")
-        if s['mode'] == 'fixed' and s['log'] and s['min'] <= 0:
-            raise SystemExit(f"error: plot {key[0]} axis {key[1]}: a fixed range on a log axis "
-                             f"needs MIN > 0, got {s['min']:g}")
+    for (n, axis), spec in specs.items():
+        if spec['sym'] and spec['mode'] not in ('all', 'grow'):
+            raise SystemExit(f"error: --plot-sym {n} {axis}: needs --plot-data-range-all or "
+                             f"--plot-data-range-grow for the same axis")
+        if spec['log']:
+            check_log_axis(n, axis, spec)
     return specs
 
 
-def build_chart_titles(args):
-    """Return {plot number: title} from --plot-title (indices validated by build_plot_specs)."""
-    return {int(item[0]): normalize_title(item[1]) for item in (args.plot_title or [])}
+def check_log_axis(n, axis, spec):
+    if spec['mode'] == 'fixed' and spec['min'] <= 0:
+        raise SystemExit(f"error: plot {n} axis {axis} is logarithmic: a fixed range needs "
+                         f"MIN > 0, got {spec['min']:g}")
 
 
-def apply_plot_static(specs, plots, chart_titles):
-    """Apply the static plot settings: fixed/auto ranges, log scale, axis and chart titles.
-    'all'/'grow' ranges are applied separately."""
-    for (n, axis), s in sorted(specs.items()):
-        view = plots[n - 1]
-        if s['log'] is not None:
-            setattr(view, axis + 'AxisLogScale', 1 if s['log'] else 0)
-        if s['mode'] == 'fixed':
-            if s['log'] is None and getattr(view, axis + 'AxisLogScale', 0) and s['min'] <= 0:
-                raise SystemExit(f"error: plot {n} axis {axis} is logarithmic: a fixed range "
-                                 f"needs MIN > 0, got {s['min']:g}")
-            apply_plot_axis_range(view, axis, s['min'], s['max'])
-        elif s['mode'] == 'auto':
+def set_axis_range(view, axis, lo, hi):
+    """Set the custom range [lo, hi] on an axis of a chart view."""
+    setattr(view, axis + 'AxisUseCustomRange', 1)
+    setattr(view, axis + 'AxisRangeMinimum', lo)
+    setattr(view, axis + 'AxisRangeMaximum', hi)
+
+
+def apply_plot_settings(specs, plots, titles):
+    """Apply what doesn't depend on the data: fixed and automatic ranges, log scales, titles.
+    titles = [(n, title), ...]"""
+    for (n, axis), spec in sorted(specs.items()):
+        view = plots[n]
+        if spec['log'] is not None:
+            setattr(view, axis + 'AxisLogScale', int(spec['log']))
+        if getattr(view, axis + 'AxisLogScale', 0):
+            check_log_axis(n, axis, spec)
+        if spec['mode'] == 'fixed':
+            set_axis_range(view, axis, spec['min'], spec['max'])
+        elif spec['mode'] == 'auto':
             setattr(view, axis + 'AxisUseCustomRange', 0)
-        if s['title'] is not None:
-            setattr(view, axis + 'AxisTitle', s['title'])
-    for n, title in chart_titles.items():
-        plots[n - 1].ChartTitle = title
+        if spec['title'] is not None:
+            setattr(view, axis + 'AxisTitle', spec['title'])
+    for n, title in titles:
+        plots[n].ChartTitle = title
 
 
-def apply_colorbar_titles(args, colorbars, views):
-    """Set --cb-title on the scalar bars already shown in views. Never creates one."""
-    for item in (args.cb_title or []):
-        n, text = int(item[0]), normalize_title(item[1])
-        lut = colorbars[n - 1]['lut']
-        found = False
-        for view in views:
-            for rep in view.Representations:
-                if rep.GetXMLName() == 'ScalarBarWidgetRepresentation' and rep.LookupTable == lut:
-                    rep.Title = text
-                    found = True
-        if not found:
-            warn(f"colorbar {n}: no scalar bar is shown for '{colorbars[n - 1]['array_name']}'; "
-                 f"--cb-title ignored")
+# -- Chart series --
 
-
-# -- Plot data ranges (--plot-data-range-all / -grow / --plot-sym) --
-
-def pad_range(lo, hi, frac=0.05, log=False):
-    """Add frac of the span on each side of [lo, hi]. With log=True the margin is added in
-    log10 space, which needs lo > 0 (ValueError otherwise)."""
-    if log:
-        if lo <= 0 or hi <= 0:
-            raise ValueError(f"pad_range: a log range needs positive bounds, got [{lo}, {hi}]")
-        a, b = math.log10(lo), math.log10(hi)
-        span = b - a
-        return 10 ** (a - frac * span), 10 ** (b + frac * span)
-    span = hi - lo
-    return lo - frac * span, hi + frac * span
-
-
-# Series corners follow vtkChart's plot corners. Verified in ParaView 6.1 by setting
-# SeriesPlotCorner and reading vtkChartXY.GetPlotCorner(plot) and the plot's X/Y axis
-# positions: 0 = bottom-left (X bottom, Y left), 1 = bottom-right (X bottom, Y right),
-# 2 = top-right (X top, Y right), 3 = top-left (X top, Y left).
-_Y_AXIS_CORNERS = {'Left': ('0', '3'), 'Right': ('1', '2')}
-_X_AXIS_CORNERS = {'Bottom': ('0', '1'), 'Top': ('2', '3')}
-
-
-def _series_corners(plot_corners):
-    """{series: corner} from the flat [name, corner, ...] SeriesPlotCorner list."""
-    flat = [str(v) for v in plot_corners]
-    return dict(zip(flat[0::2], flat[1::2]))
-
-
-def axis_series(series_visibility, plot_corners, axis):
-    """The visible series plotted against Y axis 'Left' or 'Right'. plot_corners is the
-    flat [name, corner, ...] SeriesPlotCorner list; unlisted series are on corner '0'.
-    'Bottom'/'Top' are X axes, whose range comes from the X array: returns []."""
-    if axis not in _Y_AXIS_CORNERS:
-        return []
-    corners = _series_corners(plot_corners)
-    return [s for s in series_visibility if corners.get(s, '0') in _Y_AXIS_CORNERS[axis]]
-
-
-def x_axis_has_series(series_visibility, plot_corners, axis):
-    """True if a visible series is plotted against X axis 'Bottom' (corners 0/1) or 'Top'
-    (corners 2/3), i.e. the representation's X array is shown on that axis."""
-    corners = _series_corners(plot_corners)
-    return any(corners.get(s, '0') in _X_AXIS_CORNERS[axis] for s in series_visibility)
-
-
-_SERIES_SUFFIX = re.compile(r' \((stats|id=\d+)\)$')
+_BLOCK_SUFFIX = re.compile(r'^(.*) \(([^()]*)\)$')
+_PLOT_OVER_TIME_BLOCK = re.compile(r'stats|id=\d+')
 _COMPONENT_SUFFIX = {'X': 0, 'Y': 1, 'Z': 2, 'Magnitude': -1}
 
 
-def split_series_name(series, array_names):
-    """
-    Resolve a chart series name to (array name, component) against array_names, or None.
-    A trailing " (stats)" or " (id=<n>)" (Plot Data Over Time blocks) is stripped. An exact
-    array name gives component -1; otherwise the part after the last '_' must be X, Y, Z,
-    Magnitude or an integer (component 0, 1, 2, -1 or that integer). 'Points' may be in
-    array_names and then stands for the point coordinates (series Points_X etc.).
-    """
-    name = _SERIES_SUFFIX.sub('', series)
-    if name in array_names:
-        return name, -1
-    base, sep, suffix = name.rpartition('_')
-    if not sep or base not in array_names:
-        return None
-    if suffix in _COMPONENT_SUFFIX:
-        return base, _COMPONENT_SUFFIX[suffix]
-    if suffix.isdigit():
-        return base, int(suffix)
-    return None
-
-
-_BLOCK_SUFFIX = re.compile(r'^(.*) \(([^()]*)\)$')
+def axis_series(series_visibility, plot_corners, axis):
+    """The visible series plotted against axis. plot_corners is the flat [name, corner, ...]
+    list of SeriesPlotCorner; other series are on corner 0."""
+    flat = [str(v) for v in plot_corners]
+    corners = dict(zip(flat[0::2], flat[1::2]))
+    return [s for s in series_visibility if corners.get(s, '0') in _AXIS_CORNERS[axis]]
 
 
 def split_block_suffix(series):
-    """Split a chart series name of composite data into (name, block label), e.g.
-    'z-Displacement [m] (id=0)' -> ('z-Displacement [m]', 'id=0'), 'N (stats)' ->
-    ('N', 'stats'), 'X (vtkMultiBlockDataSet)' -> ('X', 'vtkMultiBlockDataSet'). A name
-    without a trailing ' (<label>)' gives (series, None). The label is the block's label
-    in the data hierarchy (its node name when it has no label)."""
+    """Split '<name> (<block label>)', a series of composite data, into (name, block label).
+    Without a label: (series, None)."""
     m = _BLOCK_SUFFIX.match(series)
     return (m.group(1), m.group(2)) if m else (series, None)
 
 
-def _prop_text(proxy, name):
-    """First value of a string property as text ('' if unset)."""
-    value = proxy.GetPropertyValue(name)
-    if isinstance(value, str):
-        return value
-    value = list(value or [])
-    return str(value[0]) if value else ''
+def split_series_name(series, array_names):
+    """The (array name, component) of a chart series, or None if it is not in array_names. The
+    names are '<array>' (component -1) and '<array>_<X, Y, Z, Magnitude or number>', both also
+    with the block label of Plot Data Over Time."""
+    name, label = split_block_suffix(series)
+    if label is None or not _PLOT_OVER_TIME_BLOCK.fullmatch(label):
+        name = series
+    if name in array_names:
+        return name, -1
+    array, _, suffix = name.rpartition('_')
+    if array not in array_names:
+        return None
+    if suffix in _COMPONENT_SUFFIX:
+        return array, _COMPONENT_SUFFIX[suffix]
+    return (array, int(suffix)) if suffix.isdigit() else None
 
 
-def _subset_info(src, port, selector, assembly='Hierarchy'):
+def array_range(attribute_info, name, component):
+    array = attribute_info.GetArrayInformation(name)
+    if array is None or component >= array.GetNumberOfComponents():
+        return None
+    return array.GetComponentRange(component)
+
+
+def series_range_in(info, attribute, series):
+    """The range of a chart series in one data information, or None."""
+    attribute_info = getattr(info, _ATTRIBUTE_INFO[attribute])()
+    names = [attribute_info.GetArrayInformation(i).GetName()
+             for i in range(attribute_info.GetNumberOfArrays())]
+
+    array = split_series_name(series, names)
+    if array is not None:
+        return array_range(attribute_info, *array)
+
+    # The point coordinates, plotted as the series Points_X, ...
+    if attribute == 'Point Data':
+        _, component = split_series_name(series, ['Points']) or (None, None)
+        if component in (0, 1, 2):
+            return info.GetBounds()[2 * component:2 * component + 2]
+        points = info.GetPointArrayInformation() if component is not None else None
+        if points is not None:
+            return points.GetComponentRange(component)
+
+    # Statistics of Plot Data Over Time: the arrays min(<array>) and max(<array>) bound all
+    # curves and bands of the series <array>
+    array = split_series_name(series, [name[4:-1] for name in names
+                                       if name.startswith('min(') and name.endswith(')')])
+    if array is not None:
+        name, component = array
+        return union_of(array_range(attribute_info, f"{function}({name})", component)
+                        for function in ('min', 'max'))
+    return None
+
+
+def series_range(infos, attribute, series):
+    """The range of a chart series over infos, or None."""
+    if attribute not in _ATTRIBUTE_INFO:
+        return None
+    return union_of(series_range_in(info, attribute, series) for info in infos)
+
+
+def index_range(infos, attribute):
+    """The range [0, n - 1] of the point, cell or row index over infos, or None."""
+    getter = {'Point Data': 'GetNumberOfPoints', 'Cell Data': 'GetNumberOfCells',
+              'Row Data': 'GetNumberOfRows'}.get(attribute)
+    n = max(getattr(info, getter)() for info in infos) if getter else 0
+    return (0.0, float(n - 1)) if n > 0 else None
+
+
+def subset_info(source, port, selector, assembly='Hierarchy'):
     try:
-        return src.SMProxy.GetSubsetDataInformation(port, selector, assembly)
+        return source.SMProxy.GetSubsetDataInformation(port, selector, assembly)
     except Exception:
         return None
 
 
-def _chart_blocks(rep, src, port):
-    """
-    The data a chart representation shows. Returns (infos, labels):
-        infos  – vtkPVDataInformation of the selected blocks (one per BlockSelectors
-                 entry) for composite data, else [whole output]
-        labels – None for non-composite data; else {block label: hierarchy path of that
-                 block if rep shows it (it is, or lies under, a selected block), else None}.
-                 Series of composite data are named '<array> (<block label>)'.
-    """
-    full = src.GetDataInformation(port).DataInformation
+def chart_blocks(rep, source, port):
+    """The data a chart representation shows, as (infos, labels):
+        infos  - the data informations of the selected blocks, or of the whole output
+        labels - None if the data is not composite, else {block label: hierarchy path of the
+                 block, or None if rep doesn't show it}"""
+    full = source.GetDataInformation(port).DataInformation
     if not full.IsCompositeDataSet():
         return [full], None
-    props = rep.ListProperties()
-    selectors = [str(s) for s in rep.BlockSelectors] if 'BlockSelectors' in props else []
-    assembly = (_prop_text(rep, 'Assembly') if 'Assembly' in props else '') or 'Hierarchy'
-    infos = [i for i in (_subset_info(src, port, s, assembly) for s in selectors) if i]
+    has_selectors = 'BlockSelectors' in rep.ListProperties()
+    selectors = [str(s) for s in rep.BlockSelectors] if has_selectors else []
+    assembly = property_text(rep, 'Assembly') or 'Hierarchy'
+    infos = [subset_info(source, port, s, assembly) for s in selectors]
+    infos = [info for info in infos if info] or [full]
     hierarchy = full.GetHierarchy()
     if hierarchy is None:
-        return infos or [full], {}
-    selected = None  # selectors of another assembly can't be mapped: treat all as shown
+        return infos, {}
+    selected = ['']   # the start of every path: selectors of another assembly count as all
     if assembly == 'Hierarchy':
         selected = [hierarchy.GetNodePath(n) for n in hierarchy.SelectNodes(selectors or ['/'])]
     labels = {}
-    for node in [0] + list(hierarchy.GetChildNodes(0, True)):
+    for node in [0, *hierarchy.GetChildNodes(0, True)]:
         path = hierarchy.GetNodePath(node)
         label = hierarchy.GetAttributeOrDefault(node, 'label', hierarchy.GetNodeName(node))
-        shown = selected is None or any(path == p or path.startswith(p + '/') for p in selected)
         if labels.get(label) is None:
+            shown = any(path == p or path.startswith(p + '/') for p in selected)
             labels[label] = path if shown else None
-    return infos or [full], labels
+    return infos, labels
 
 
-_PDOT_BLOCK = re.compile(r'stats|id=\d+')
-
-
-def _resolve_series(src, port, infos, labels, attribute, series):
-    """Range of one chart series. Returns (range or None, drawn). drawn is False when the
-    series names a block that the representation does not show (or that does not exist,
-    e.g. a stale '(stats)' series after turning "Only Report Selection Statistics" off):
-    such a series draws nothing, so it is skipped without a warning."""
-    if labels is not None:
-        name, label = split_block_suffix(series)
-        if label is not None and label in labels:
-            if labels[label] is None:
-                return None, False
-            info = _subset_info(src, port, labels[label])
-            if info is None:
-                return None, False
-            return _series_range([info], attribute, name), True
-        if label is not None:
-            # No block has this label: a Plot Data Over Time block missing from the output,
-            # or an array name with parentheses, e.g. 'p (bar)'.
-            if _PDOT_BLOCK.fullmatch(label):
-                return None, False
-            r = _series_range(infos, attribute, series)
-            return r, r is not None
-    return _series_range(infos, attribute, series), True
-
-
-_ATTRIBUTE_INFO = {'Point Data': 'GetPointDataInformation',
-                   'Cell Data': 'GetCellDataInformation',
-                   'Row Data': 'GetRowDataInformation'}
-
-_warned_series = set()
-
-
-def _range_union(a, b):
-    if b is None or b[0] > b[1]:
-        return a
-    return b if a is None else (min(a[0], b[0]), max(a[1], b[1]))
-
-
-def _array_component_range(attr_info, name, comp):
-    arr = attr_info.GetArrayInformation(name)
-    if arr is None or comp >= arr.GetNumberOfComponents():
-        return None
-    return tuple(arr.GetComponentRange(comp))
-
-
-def _series_range(infos, attribute, series):
-    """Union of the data range of one series over infos, or None if unresolvable."""
-    getter = _ATTRIBUTE_INFO.get(attribute)
-    if getter is None:
-        return None
-    out = None
-    for info in infos:
-        attr_info = getattr(info, getter)()
-        names = [attr_info.GetArrayInformation(i).GetName()
-                 for i in range(attr_info.GetNumberOfArrays())]
-        coords = attribute == 'Point Data' and 'Points' not in names
-        hit = split_series_name(series, names + (['Points'] if coords else []))
-        if hit is None:
-            # Plot Data Over Time statistics block (series "<array> (stats)", or plain
-            # "<array>" when the output has only that block): the row arrays are
-            # min(<array>), max(<array>), avg(...), ...; min .. max bound every drawn curve
-            # and band.
-            stats = [a[4:-1] for a in names if a.startswith('min(') and a.endswith(')')]
-            stat = split_series_name(series, stats)
-            if stat is not None:
-                for fn in ('min', 'max'):
-                    out = _range_union(out, _array_component_range(
-                        attr_info, f"{fn}({stat[0]})", stat[1]))
-            continue
-        name, comp = hit
-        if coords and name == 'Points':
-            if comp in (0, 1, 2):
-                b = info.GetBounds()
-                out = _range_union(out, (b[2 * comp], b[2 * comp + 1]))
-            else:
-                pts = info.GetPointArrayInformation()
-                if pts is not None:
-                    out = _range_union(out, tuple(pts.GetComponentRange(comp)))
-        else:
-            out = _range_union(out, _array_component_range(attr_info, name, comp))
-    return out
-
-
-def _index_range(infos, attribute):
-    """[0, n - 1] for the largest number of points/cells/rows over infos, or None."""
-    getter = {'Point Data': 'GetNumberOfPoints', 'Cell Data': 'GetNumberOfCells',
-              'Row Data': 'GetNumberOfRows'}.get(attribute)
-    if getter is None:
-        return None
-    n = max(getattr(info, getter)() for info in infos)
-    return (0.0, float(n - 1)) if n > 0 else None
-
-
-def _get_plot_axis_range_at_time(view, axis, t, label=None):
-    """
-    Data range (min, max) at time t of what chart view draws against axis, or None.
-    Y axes ('Left'/'Right'): the visible series on that axis (SeriesPlotCorner). X axes
-    ('Bottom'/'Top'): the X array (or the point/row index with UseIndexForXAxis) of each
-    representation with a visible series on that axis. Only representations with a
-    non-empty SeriesVisibility count. For composite data (e.g. Plot Data Over Time) a
-    series '<array> (<block label>)' uses only that block; a series whose block the
-    representation doesn't show (or that doesn't exist) draws nothing and is skipped
-    without a warning. Series in a shown block that can't be resolved warn once and are
-    skipped. label (e.g. 'plot 1 axis Left') prefixes the warnings.
-    """
-    label = label or f"plot axis {axis}"
-    out = None
-    for rep in view.Representations:
-        props = rep.ListProperties()
-        if 'SeriesVisibility' not in props or not _rep_is_drawn(rep):
-            continue
-        visible = [str(s) for s in rep.SeriesVisibility]
-        corners = list(rep.SeriesPlotCorner) if 'SeriesPlotCorner' in props else []
-        if axis in _X_AXIS_CORNERS:
-            if not x_axis_has_series(visible, corners, axis):
+def y_ranges(series, source, port, infos, labels, attribute):
+    """Yield (description, range or None) for the series on a y axis. Series of a block that the
+    chart doesn't show draw nothing and are left out."""
+    for s in series:
+        name, label = split_block_suffix(s) if labels is not None else (s, None)
+        if label is None:
+            r = series_range(infos, attribute, s)
+        elif label in labels:
+            info = labels[label] and subset_info(source, port, labels[label])
+            if not info:
                 continue
-            use_index = bool(rep.UseIndexForXAxis) if 'UseIndexForXAxis' in props else False
-            series = [] if use_index else [_prop_text(rep, 'XArrayName')]
+            r = series_range([info], attribute, name)
         else:
-            use_index = False
-            series = axis_series(visible, corners, axis)
-            if not series:
-                continue
-        src, port = _rep_source(rep)
-        if src is None:
-            continue
-        src.UpdatePipeline(t)
-        infos, labels = _chart_blocks(rep, src, port)
-        if axis in _X_AXIS_CORNERS and labels:
-            # composite data: the X array of the shown blocks with a series on this axis
-            corner_of = _series_corners(corners)
-            on_axis = [split_block_suffix(v)[1] for v in visible
-                       if corner_of.get(v, '0') in _X_AXIS_CORNERS[axis]]
-            known = [b for b in on_axis if b in labels]
-            if known:
-                paths = sorted({labels[b] for b in known if labels[b] is not None})
-                if not paths:
-                    continue  # none of those series is drawn
-                infos = [i for i in (_subset_info(src, port, p) for p in paths) if i]
-        attribute = _prop_text(rep, 'AttributeType') if 'AttributeType' in props else ''
-
-        def warn_once(what):
-            key = (label, src.GetGlobalIDAsString(), what)
-            if key not in _warned_series:
-                _warned_series.add(key)
-                name = _source_names_by_id().get(src.GetGlobalIDAsString(), src.GetXMLName())
-                warn(f"{label}: {what} ({attribute or 'no attribute type'}) not found in the "
-                     f"data of '{name}'; ignored for the axis range")
-
-        if use_index:
-            r = _index_range(infos, attribute)
+            # A missing block of Plot Data Over Time, or an array name like 'p (bar)'
+            missing = _PLOT_OVER_TIME_BLOCK.fullmatch(label)
+            r = None if missing else series_range(infos, attribute, s)
             if r is None:
-                warn_once("the point/row index")
-            out = _range_union(out, r)
-        for s in series:
-            if axis in _X_AXIS_CORNERS:
-                r, drawn = _series_range(infos, attribute, s), True
-            else:
-                r, drawn = _resolve_series(src, port, infos, labels, attribute, s)
-            if r is None and drawn:
-                warn_once(f"series {s!r}")
-            out = _range_union(out, r)
-    return out
+                continue
+        yield f"series {s!r}", r
 
 
-def _finish_plot_range(lo, hi, sym, log):
-    """sym -> log clip -> margin. Returns ((lo, hi) or None, note); note is None,
-    'clipped' (log axis, lo <= 0 raised to hi / 1000), 'nonpositive' or 'degenerate'."""
+def x_ranges(series, rep, source, port, infos, labels, attribute):
+    """Yield (description, range or None) for the x values of series: the X array or the
+    index, of composite data only in the blocks of the series."""
+    paths = {labels[label] for _, label in map(split_block_suffix, series)
+             if label in (labels or {})}
+    if paths:
+        infos = [subset_info(source, port, path) for path in sorted(paths - {None})]
+        infos = [info for info in infos if info]
+        if not infos:
+            return
+    if 'UseIndexForXAxis' in rep.ListProperties() and rep.UseIndexForXAxis:
+        yield "the point/row index", index_range(infos, attribute)
+    else:
+        name = property_text(rep, 'XArrayName')
+        yield f"series {name!r}", series_range(infos, attribute, name)
+
+
+def plot_axis_range_at(view, axis, label, t):
+    """The range of what a chart view draws against axis at time t, or None. label starts the
+    warnings about series without a range."""
+    ranges = []
+    for rep, source, port in drawn_representations(view):
+        props = rep.ListProperties()
+        if 'SeriesVisibility' not in props:
+            continue
+        corners = rep.SeriesPlotCorner if 'SeriesPlotCorner' in props else []
+        series = axis_series([str(s) for s in rep.SeriesVisibility], corners, axis)
+        if not series:
+            continue
+        source.UpdatePipeline(t)
+        infos, labels = chart_blocks(rep, source, port)
+        attribute = property_text(rep, 'AttributeType')
+        if axis in ('Left', 'Right'):
+            found = y_ranges(series, source, port, infos, labels, attribute)
+        else:
+            found = x_ranges(series, rep, source, port, infos, labels, attribute)
+        for what, r in found:
+            if r is None:
+                warn_once(f"{label}: {what} ({attribute or 'no attribute type'}) not found in "
+                          f"the data of '{source_name(source)}'; ignored for the axis range")
+            ranges.append(r)
+    return union_of(ranges)
+
+
+# -- Data ranges: --plot-data-range-all, --plot-data-range-grow, --plot-sym --
+
+_PLOT_RANGE_NOTES = {
+    'clipped': "log axis, but the data range reaches <= 0{frames}; lower bound clipped to "
+               "max / 1000",
+    'nonpositive': "log axis, but the data is all <= 0{frames}; {rest}",
+    'degenerate': "the data range is a single value (min == max){frames}; {rest}"}
+
+
+def finish_plot_range(lo, hi, sym, log):
+    """Apply --plot-sym, clip to positive values on a log axis, add the margin. Returns the
+    range or None, and a key of _PLOT_RANGE_NOTES or None."""
     if sym:
         lo, hi = apply_sym(lo, hi)
     note = None
@@ -1947,293 +1651,197 @@ def _finish_plot_range(lo, hi, sym, log):
     return pad_range(lo, hi, log=log), note
 
 
-def precompute_plot_ranges(specs, plots, frame_times, at_time=None):
-    """
-    Compute the --plot-data-range-all/-grow axis ranges over frame_times (main step 9).
-
-    Returns (static, dynamic):
-        static  – {(n, axis): (lo, hi)} for 'all' axes (union over frame_times)
-        dynamic – [{'view': registration name, 'axis': axis, 'log': bool,
-                    'entries': [[t, lo, hi], ...]}, ...] for 'grow' axes
-    at_time (a screenshot time outside frame_times) is added to the 'all' union; 'grow'
-    then uses the frames before at_time and at_time, so its last entry is at at_time.
-    Ranges get --plot-sym, then a 5 % margin (in log space on a log axis). On a log axis a
-    computed lower bound <= 0 is clipped to hi / 1000 with a warning. An axis without a
-    usable range (no series, no data, min == max) warns and is left as in the state.
-    """
-    from paraview import servermanager
-    pm = servermanager.ProxyManager()
-    static, dynamic = {}, []
-    for (n, axis), s in sorted(specs.items()):
-        if s['mode'] not in ('all', 'grow'):
-            continue
-        view = plots[n - 1]
-        label = f"plot {n} axis {axis}"
-        log = s['log'] if s['log'] is not None else bool(getattr(view, axis + 'AxisLogScale', 0))
-        if s['mode'] == 'all' and at_time is not None:
-            times = list(frame_times) + [at_time]
-        else:
-            times = _frames_up_to(frame_times, at_time, True)
-        raw = []
-        for t in times:
-            r = _get_plot_axis_range_at_time(view, axis, t, label)
-            if r is not None:
-                raw.append([t, r[0], r[1]])
-        if not raw:
-            warn(f"{label}: no data range found (no visible series on this axis, or their "
-                 f"data could not be read); axis left as in state")
-            continue
-        if len(raw) < len(times):
-            warn(f"{label}: no data range found in {len(times) - len(raw)} frame(s); "
-                 f"those frames skipped")
-        if s['mode'] == 'all':
-            entries = [[None, min(e[1] for e in raw), max(e[2] for e in raw)]]
-        else:
-            entries = grow_entries(raw)
-        finished, notes = [], {}
-        for t, lo, hi in entries:
-            r, note = _finish_plot_range(lo, hi, s['sym'], log)
-            if note:
-                notes[note] = notes.get(note, 0) + 1
-            if r is not None:
-                finished.append([t, r[0], r[1]])
-        frames = {k: "" if s['mode'] == 'all' else f" in {v} frame(s)" for k, v in notes.items()}
-        rest = "those frames skipped" if finished else "axis left as in state"
-        if 'clipped' in notes:
-            warn(f"{label}: log axis, but the data range reaches <= 0{frames['clipped']}; "
-                 f"lower bound clipped to max / 1000")
-        if 'nonpositive' in notes:
-            warn(f"{label}: log axis, but the data is all <= 0{frames['nonpositive']}; {rest}")
-        if 'degenerate' in notes:
-            warn(f"{label}: the data range is a single value (min == max)"
-                 f"{frames['degenerate']}; {rest}")
-        if not finished:
-            continue
-        if s['mode'] == 'all':
-            static[(n, axis)] = (finished[0][1], finished[0][2])
-            continue
-        name = pm.GetProxyName('views', view)
-        if not name:
-            warn(f"{label}: the view has no registration name; per-frame range not applied")
-            continue
-        dynamic.append({'view': name, 'axis': axis, 'log': log, 'entries': finished})
-    return static, dynamic
+def finish_plot_entries(entries, spec, log, label):
+    """finish_plot_range for all entries, with a warning per kind of note."""
+    finished, notes = [], Counter()
+    for t, lo, hi in entries:
+        r, note = finish_plot_range(lo, hi, spec['sym'], log)
+        if r is not None:
+            finished.append([t, *r])
+        if note is not None:
+            notes[note] += 1
+    rest = "those frames skipped" if finished else "range left as in state"
+    for note, count in notes.items():
+        frames = "" if spec['mode'] == 'all' else f" in {count} frame(s)"
+        warn(f"{label}: " + _PLOT_RANGE_NOTES[note].format(frames=frames, rest=rest))
+    return finished
 
 
-def apply_plot_axis_range(view, axis, lo, hi):
-    """Set a custom range [lo, hi] on axis of a chart view."""
-    setattr(view, axis + 'AxisUseCustomRange', 1)
-    setattr(view, axis + 'AxisRangeMinimum', lo)
-    setattr(view, axis + 'AxisRangeMaximum', hi)
+def compute_plot_ranges(specs, plots, times, at_time=None):
+    """The ranges of the 'all' axes, [(set_range, (min, max)), ...], and the per-frame ranges of
+    the 'grow' axes for apply_ranges, from the data at range_times(times, at_time)."""
+    fixed, per_frame = [], []
+    for (n, axis), spec in sorted(specs.items()):
+        mode = spec['mode']
+        if mode not in ('all', 'grow'):
+            continue
+        view, label = plots[n], f"plot {n} axis {axis}"
+        entries = grow_entries(collect_entries(
+            functools.partial(plot_axis_range_at, view, axis, label),
+            range_times(times, at_time, mode), label))
+        if mode == 'all':
+            entries = entries[-1:]
+        log = bool(getattr(view, axis + 'AxisLogScale', 0))
+        entries = finish_plot_entries(entries, spec, log, label)
+        set_range = functools.partial(set_axis_range, view, axis)
+        if entries and mode == 'all':
+            fixed.append((set_range, entries[0][1:]))
+        elif entries:
+            per_frame.append((set_range, entries))
+    return fixed, per_frame
 
 
 # ----------------------------------------------------------------
-# Camera fit
+# Camera (--fit-camera, --fit-margin)
 # ----------------------------------------------------------------
 
-def _vsub(a, b):
+def vsub(a, b):
     return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 
 
-def _vdot(a, b):
+def vdot(a, b):
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
 
-def _vscale(a, k):
+def vscale(a, k):
     return [a[0] * k, a[1] * k, a[2] * k]
 
 
-def _vunit(a):
-    n = math.sqrt(_vdot(a, a))
-    return [a[0] / n, a[1] / n, a[2] / n]
+def vunit(a):
+    return vscale(a, 1 / math.hypot(*a))
 
 
-def _vcross(a, b):
+def vcross(a, b):
     return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 
 
 def fit_camera(position, focal_point, view_up, view_angle, parallel, parallel_scale, aspect,
                bounds, margin_pct, mode):
-    """
-    Fit the camera to bounds [xmin, xmax, ymin, ymax, zmin, zmax], keeping the view
-    direction and view up. aspect is width / height; margin_pct is the margin on each side
-    in percent of the viewport. mode:
-        'fit' – center on the bounds and move in or out until the bounds just fit
-        'out' – keep the focal point; only move out (or widen the parallel scale) if the
-                bounds don't fit; otherwise return the inputs unchanged
-    Returns {'position': [x, y, z], 'focal_point': [x, y, z], 'parallel_scale': float}.
-    """
-    focal_point, position = list(focal_point), list(position)
-    to_focal = _vsub(focal_point, position)
-    dist0 = math.sqrt(_vdot(to_focal, to_focal))
-    d = _vunit(to_focal)
-    up = _vsub(view_up, _vscale(d, _vdot(view_up, d)))
-    if _vdot(up, up) < 1e-24:  # view up parallel to the view direction: pick any normal
-        axis = min(range(3), key=lambda i: abs(d[i]))
-        e = [0.0, 0.0, 0.0]
-        e[axis] = 1.0
-        up = _vsub(e, _vscale(d, d[axis]))
-    u = _vunit(up)
-    r = _vcross(d, u)
-
-    s = 1 - 2 * margin_pct / 100   # usable fraction of each half-extent
-    tv = math.tan(math.radians(view_angle) / 2)
-    th = tv * aspect
-    if mode == 'fit':
-        center = [(bounds[0] + bounds[1]) / 2, (bounds[2] + bounds[3]) / 2,
-                  (bounds[4] + bounds[5]) / 2]
-    else:
-        center = focal_point
-
-    corners = []
-    for cx in bounds[0:2]:
-        for cy in bounds[2:4]:
-            for cz in bounds[4:6]:
-                v = _vsub([cx, cy, cz], center)
-                corners.append((_vdot(v, r), _vdot(v, u), _vdot(v, d)))
-
-    unchanged = {'position': position, 'focal_point': focal_point,
+    """Fit the camera to bounds [xmin, xmax, ymin, ymax, zmin, zmax], keeping the view direction
+    and view up. aspect is width / height, margin_pct the margin on each side in percent of the
+    view size. mode:
+        'fit' - center on the bounds and move in or out until they just fit
+        'out' - keep the focal point, and move out (parallel: widen the scale) only if the
+                bounds don't fit
+    Returns {'position', 'focal_point', 'parallel_scale'}."""
+    fit = mode == 'fit'
+    unchanged = {'position': list(position), 'focal_point': list(focal_point),
                  'parallel_scale': parallel_scale}
-    if not parallel:
-        need = max(max(abs(x) / (th * s), abs(y) / (tv * s)) - z for x, y, z in corners)
-        dist = need if mode == 'fit' else max(dist0, need)
-        if mode != 'fit' and dist == dist0:
-            return unchanged
-        scale = parallel_scale
+
+    # View coordinates: r right, u up, d into the scene
+    to_focal = vsub(focal_point, position)
+    distance = math.hypot(*to_focal)
+    d = vunit(to_focal)
+    up = vsub(view_up, vscale(d, vdot(view_up, d)))
+    if vdot(up, up) < 1e-24:   # view up along the view direction: take any normal
+        axis = min(range(3), key=lambda i: abs(d[i]))
+        up = vsub([float(i == axis) for i in range(3)], vscale(d, d[axis]))
+    u = vunit(up)
+    r = vcross(d, u)
+
+    center = [(lo + hi) / 2 for lo, hi in zip(bounds[0::2], bounds[1::2])] if fit else focal_point
+    from_center = [vsub(corner, center)
+                   for corner in itertools.product(bounds[0:2], bounds[2:4], bounds[4:6])]
+    corners = [(vdot(v, r), vdot(v, u), vdot(v, d)) for v in from_center]
+
+    usable = 1 - 2 * margin_pct / 100
+    if parallel:
+        needed = max(max(abs(x) / (aspect * usable), abs(y) / usable) for x, y, _ in corners)
+        scale = needed if fit else max(parallel_scale, needed)
+        # The distance doesn't change a parallel image, but the near plane clips corners closer
+        # than about 0.001 of the far plane: give them a clearance of one bounds diagonal
+        diagonal = math.dist(bounds[0::2], bounds[1::2])
+        nearest = max(-z for _, _, z in corners)
+        if distance < nearest + 0.05 * diagonal:
+            new_distance = nearest + diagonal
+        else:
+            new_distance = distance
     else:
-        need = max(max(abs(x) / (aspect * s), abs(y) / s) for x, y, z in corners)
-        scale = need if mode == 'fit' else max(parallel_scale, need)
-        # Keep the camera distance unless the nearest corner is closer than 5 % of the
-        # bounds diagonal (or behind the camera); then move back to one full diagonal of
-        # clearance. VTK's near plane is >= ~0.001 * far, so a tiny clearance would still
-        # clip the nearest corner. Moving a parallel camera back doesn't change the image.
-        diag = math.sqrt((bounds[1] - bounds[0]) ** 2 + (bounds[3] - bounds[2]) ** 2
-                         + (bounds[5] - bounds[4]) ** 2)
-        nearest = max(-z for x, y, z in corners)
-        dist = nearest + diag if dist0 < nearest + 0.05 * diag else dist0
-        if mode != 'fit' and scale == parallel_scale and dist == dist0:
-            return unchanged
-    return {'position': _vsub(center, _vscale(d, dist)), 'focal_point': list(center),
+        half_height = math.tan(math.radians(view_angle) / 2) * usable
+        needed = max(max(abs(x) / (half_height * aspect), abs(y) / half_height) - z
+                     for x, y, z in corners)
+        scale = parallel_scale
+        new_distance = needed if fit else max(distance, needed)
+
+    if not fit and new_distance == distance and scale == parallel_scale:
+        return unchanged
+    return {'position': vsub(center, vscale(d, new_distance)), 'focal_point': list(center),
             'parallel_scale': scale}
 
 
-def _rep_source(rep):
-    """Return (source proxy, output port) feeding rep's Input."""
-    from paraview import servermanager
-    prop = rep.SMProxy.GetProperty('Input')
-    return (servermanager._getPyProxy(prop.GetProxy(0)),
-            prop.GetOutputPortForConnection(0))
-
-
-def _rep_transform_props(rep):
-    """Names of rep's Translation/Position, Scale, Orientation, UserTransform properties
-    that are not identity."""
+def transform_properties(rep):
+    """The names of the transform properties of rep that are not the identity."""
     identity = {'Translation': [0.0] * 3, 'Position': [0.0] * 3, 'Scale': [1.0] * 3,
                 'Orientation': [0.0] * 3,
-                'UserTransform': [1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0]}
-    props = rep.ListProperties()
-    out = []
-    for name, ident in identity.items():
-        if name not in props:
-            continue
+                'UserTransform': [float(i % 5 == 0) for i in range(16)]}
+    names = []
+    for name in identity.keys() & rep.ListProperties():
         try:
             value = [float(v) for v in rep.GetPropertyValue(name)]
         except (TypeError, ValueError):
             continue
-        if len(value) == len(ident) and value != ident:
-            out.append(name)
-    return out
+        if len(value) == len(identity[name]) and value != identity[name]:
+            names.append(name)
+    return sorted(names)
 
 
-def collect_view_bounds(view, frame_times):
-    """
-    Return the union over frame_times of the data bounds of the visible representations
-    (with an Input) in view, as [xmin, xmax, ymin, ymax, zmin, zmax], or None if nothing
-    visible has valid bounds. Warns once per representation with a non-identity
-    Translation/Scale/Orientation: the bounds are those of the data, not of the displayed
-    geometry.
-    """
-    names = _source_names_by_id()
-    lo, hi = [float('inf')] * 3, [float('-inf')] * 3
-    for rep in view.Representations:
-        props = rep.ListProperties()
-        if 'Input' not in props or 'Visibility' not in props or not rep.Visibility:
+def collect_view_bounds(view, times):
+    """The union of the data bounds of everything view draws at times, as [xmin, xmax, ymin,
+    ymax, zmin, zmax], or None. Warns about representations with a transform, which the bounds
+    don't include."""
+    bounds = [None] * 3
+    for rep, source, port in drawn_representations(view):
+        has_bounds = False
+        for t in times:
+            source.UpdatePipeline(t)
+            b = source.GetDataInformation(port).GetBounds()
+            if b[0] <= b[1] and b[2] <= b[3] and b[4] <= b[5]:
+                has_bounds = True
+                bounds = [range_union(r, b[2 * i:2 * i + 2]) for i, r in enumerate(bounds)]
+        transform = transform_properties(rep) if has_bounds else []
+        if transform:
+            warn(f"--fit-camera: the representation of '{source_name(source)}' has a "
+                 f"non-identity transform ({', '.join(transform)}); the fit uses its "
+                 f"untransformed data bounds, so it may be off")
+    return None if None in bounds else [v for r in bounds for v in r]
+
+
+def fit_cameras(views, times, mode, margin_pct):
+    """The cameras of the render views, fitted to the data at times: [(view, camera), ...] for
+    set_cameras. A view without usable bounds keeps its camera."""
+    cameras = []
+    for i, view in enumerate(views, 1):
+        if not is_render_view(view):
             continue
-        src, port = _rep_source(rep)
-        if src is None:
-            continue
-        contributed = False
-        for t in frame_times:
-            src.UpdatePipeline(t)
-            b = src.GetDataInformation(port).GetBounds()
-            if b[0] > b[1] or b[2] > b[3] or b[4] > b[5]:
-                continue
-            contributed = True
-            for i in range(3):
-                lo[i] = min(lo[i], b[2 * i])
-                hi[i] = max(hi[i], b[2 * i + 1])
-        if contributed:
-            transformed = _rep_transform_props(rep)
-            if transformed:
-                name = names.get(src.GetGlobalIDAsString(), src.GetXMLName())
-                warn(f"--fit-camera: the representation of '{name}' has a non-identity "
-                     f"transform ({', '.join(transformed)}); the fit uses its untransformed "
-                     f"data bounds, so it may be off")
-    if lo[0] == float('inf'):
-        return None
-    return [lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]]
-
-
-def apply_camera_fit(views, frame_times, mode, margin_pct):
-    """--fit-camera: fit the camera of every render view in views (main step 10)."""
-    scene = GetAnimationScene()
-    saved_time = scene.TimeKeeper.Time
-    for i, view in enumerate(views):
-        if not view.IsA("vtkSMRenderViewProxy"):
-            continue
-        Render(view)  # so that ViewSize is current
-        w, h = view.ViewSize
-        bounds = collect_view_bounds(view, frame_times)
-        label = f"view {i + 1} ({view.GetXMLName()})"
+        Render(view)   # updates ViewSize
+        camera = {'position': list(view.CameraPosition),
+                  'focal_point': list(view.CameraFocalPoint),
+                  'parallel_scale': float(view.CameraParallelScale)}
+        bounds = collect_view_bounds(view, times)
+        label = f"--fit-camera: view {i} ({view.GetXMLName()})"
         if bounds is None:
-            warn(f"--fit-camera: {label}: nothing visible with valid bounds; camera unchanged")
-            continue
-        if bounds[0] == bounds[1] and bounds[2] == bounds[3] and bounds[4] == bounds[5]:
-            warn(f"--fit-camera: {label}: the visible data is a single point; camera unchanged")
-            continue
-        position = list(view.CameraPosition)
-        focal_point = list(view.CameraFocalPoint)
-        parallel_scale = float(view.CameraParallelScale)
-        # ParaView draws a view loaded in 2D interaction mode in parallel projection, also
-        # with CameraParallelProjection 0
-        parallel = bool(view.CameraParallelProjection) or view.InteractionMode == '2D'
-        cam = fit_camera(position, focal_point, list(view.CameraViewUp),
-                         float(view.CameraViewAngle), parallel,
-                         parallel_scale, w / h, bounds, margin_pct, mode)
-        if (cam['position'] == position and cam['focal_point'] == focal_point
-                and cam['parallel_scale'] == parallel_scale):
-            continue  # 'out' with nothing to do: leave the camera untouched
-        view.CameraPosition = cam['position']
-        view.CameraFocalPoint = cam['focal_point']
-        view.CameraParallelScale = cam['parallel_scale']
-        Render(view)  # also resets the clipping range to the visible bounds
-    scene.TimeKeeper.Time = saved_time
+            warn(f"{label}: nothing visible with valid bounds; camera unchanged")
+        elif bounds[0::2] == bounds[1::2]:
+            warn(f"{label}: the visible data is a single point; camera unchanged")
+        else:
+            width, height = view.ViewSize
+            # ParaView draws views in 2D interaction mode in parallel projection
+            parallel = bool(view.CameraParallelProjection) or view.InteractionMode == '2D'
+            camera = fit_camera(**camera, view_up=list(view.CameraViewUp),
+                                view_angle=float(view.CameraViewAngle), parallel=parallel,
+                                aspect=width / height, bounds=bounds, margin_pct=margin_pct,
+                                mode=mode)
+        cameras.append((view, camera))
+    return cameras
 
 
-def save_cameras(views):
-    """The camera properties --fit-camera changes, of every render view in views."""
-    return [(view, list(view.CameraPosition), list(view.CameraFocalPoint),
-             float(view.CameraParallelScale))
-            for view in views if view.IsA("vtkSMRenderViewProxy")]
-
-
-def restore_cameras(saved):
-    """Restore cameras saved by save_cameras."""
-    for view, position, focal_point, parallel_scale in saved:
-        view.CameraPosition = position
-        view.CameraFocalPoint = focal_point
-        view.CameraParallelScale = parallel_scale
-        Render(view)  # also resets the clipping range
+def set_cameras(cameras):
+    """Apply the cameras of fit_cameras."""
+    for view, camera in cameras:
+        view.CameraPosition = camera['position']
+        view.CameraFocalPoint = camera['focal_point']
+        view.CameraParallelScale = camera['parallel_scale']
+        Render(view)   # updates the clipping range
 
 
 # ----------------------------------------------------------------
@@ -2242,324 +1850,192 @@ def restore_cameras(saved):
 
 def scale_font_size(size, factor):
     """size * factor, rounded half up, at least 1."""
-    return max(1, int(math.floor(size * factor + 0.5)))
+    return max(1, math.floor(size * factor + 0.5))
 
 
 def apply_font_scale(views, factor):
-    """Multiply every *FontSize property by factor: on each view, its representations
-    (colorbars included) and the proxies they hold (axes grids, polar axes, ...). Each
-    proxy is scaled once. Reads view.Representations, so nothing is created."""
-    from paraview import servermanager
-    proxies = {}
-
-    def add(proxy):
-        if proxy is not None:
-            proxies.setdefault(proxy.GetGlobalIDAsString(), proxy)
-
-    for view in views:
-        add(view)
-        for rep in view.Representations:
-            add(rep)
-    for proxy in list(proxies.values()):
+    """Multiply every *FontSize property of the views, their representations and the proxies
+    these hold (axes grids, ...) by factor."""
+    owners = [proxy for view in views for proxy in (view, *view.Representations)]
+    held = [item for proxy in owners for prop in map(proxy.GetProperty, proxy.ListProperties())
+            if isinstance(prop, servermanager.ProxyProperty)
+            and not isinstance(prop, servermanager.InputProperty)
+            for item in prop if item is not None]
+    # By id, because a proxy can be held more than once
+    for proxy in {p.GetGlobalIDAsString(): p for p in owners + held}.values():
         for name in proxy.ListProperties():
-            prop = proxy.GetProperty(name)
-            if (isinstance(prop, servermanager.ProxyProperty)
-                    and not isinstance(prop, servermanager.InputProperty)):
-                for sub in prop:
-                    add(sub)
-    for proxy in proxies.values():
-        for name in proxy.ListProperties():
-            if name.endswith('FontSize'):
-                value = proxy.GetPropertyValue(name)
-                if isinstance(value, (int, float)):
-                    setattr(proxy, name, scale_font_size(value, factor))
+            size = proxy.GetPropertyValue(name) if name.endswith('FontSize') else None
+            if isinstance(size, (int, float)):
+                setattr(proxy, name, scale_font_size(size, factor))
 
 
 # ----------------------------------------------------------------
-# Screenshot time
+# Settings from the data of the rendered frames
 # ----------------------------------------------------------------
 
-def apply_screenshot_time(args, t, frame_times, colorbars, cb_views, plot_specs, plots,
-                          views, cameras_before_fit):
-    """
-    --save-image at a time t outside the frame window (a 'Sequence' scene with
-    NumberOfFrames 1, or --time outside --frame-*): apply the ranges and the camera fit
-    that include t. Clamp: the range at t; grow: the window frames before t, then t;
-    --plot-data-range-all and the --fit-camera bounds: the window plus t. frame_times
-    itself is left alone, so --save-animation keeps the window's ranges.
-    cameras_before_fit: save_cameras() from before the window's fit (with --fit-camera).
-    """
-    scene = GetAnimationScene()
-    cb_ranges = precompute_dynamic_colorbar_ranges(args, colorbars, cb_views, scene,
-                                                   frame_times, at_time=t)
-    static, dynamic = precompute_plot_ranges(plot_specs, plots, frame_times, at_time=t)
-    for (n, axis), (lo, hi) in static.items():
-        apply_plot_axis_range(plots[n - 1], axis, lo, hi)
-    apply_dynamic_ranges_at_time({'colorbars': cb_ranges or {}, 'plots': dynamic}, t)
-    if args.fit_camera:
-        restore_cameras(cameras_before_fit)
-        apply_camera_fit(views, list(frame_times) + [t], args.fit_camera, args.fit_margin)
+class FrameSettings:
+    """The plot ranges, per-frame ranges and cameras from the data at the frame times, and at
+    at_time for a screenshot outside them. Nothing is applied before apply()."""
+
+    def __init__(self, args, views, colorbars, plots, plot_specs, times, at_time=None):
+        per_frame = compute_colorbar_ranges(args, colorbars, times, at_time)
+        self.plot_ranges, plots_per_frame = compute_plot_ranges(plot_specs, plots, times, at_time)
+        self.per_frame = per_frame + plots_per_frame
+        self.cameras = []
+        if args.fit_camera:
+            self.cameras = fit_cameras(views, range_times(times, at_time, 'all'),
+                                       args.fit_camera, args.fit_margin)
+
+    def apply(self):
+        """Apply what is the same in all frames."""
+        for set_range, (lo, hi) in self.plot_ranges:
+            set_range(lo, hi)
+        set_cameras(self.cameras)
+
+    def apply_per_frame(self, t):
+        """Apply the per-frame ranges at time t."""
+        apply_ranges(self.per_frame, t)
 
 
 # ----------------------------------------------------------------
-# Argument parsing
+# Command line
 # ----------------------------------------------------------------
+
+_PALETTE_ALIASES = {
+    'gray': 'WarmGrayBackground',
+    'grey': 'WarmGrayBackground',
+    'warmgray': 'WarmGrayBackground',
+    'warmgrey': 'WarmGrayBackground',
+    'darkgray': 'DarkGrayBackground',
+    'darkgrey': 'DarkGrayBackground',
+    'neutralgray': 'NeutralGrayBackground',
+    'neutralgrey': 'NeutralGrayBackground',
+    'lightgray': 'LightGrayBackground',
+    'lightgrey': 'LightGrayBackground',
+    'white': 'WhiteBackground',
+    'black': 'BlackBackground',
+    'gradient': 'GradientBackground',
+}
+
+_PALETTE_CHOICES = [*dict.fromkeys(_PALETTE_ALIASES.values()), *_PALETTE_ALIASES]
+
+
+def on_off(text):
+    """True for 'on', False for 'off' (case-insensitive)."""
+    if text.lower() not in ('on', 'off'):
+        raise argparse.ArgumentTypeError(f"must be on or off, got {text!r}")
+    return text.lower() == 'on'
+
+
+class AppendFields(argparse.Action):
+    """A repeatable option with one value per field. fields = [(name, type), ...]; the parsed
+    option is a list of tuples."""
+
+    def __init__(self, fields, **kwargs):
+        super().__init__(nargs=len(fields), default=[], **kwargs)
+        self.fields = fields
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        item = []
+        for (name, convert), text in zip(self.fields, values):
+            try:
+                item.append(convert(text))
+            except argparse.ArgumentTypeError as e:
+                raise argparse.ArgumentError(self, f"{name}: {e}")
+            except ValueError:
+                raise argparse.ArgumentError(
+                    self, f"{name}: invalid {convert.__name__} value: {text!r}")
+        setattr(namespace, self.dest, [*getattr(namespace, self.dest), tuple(item)])
+
+
+def build_parser():
+    """The options, described in the module docstring, which --help prints."""
+    parser = argparse.ArgumentParser(
+        usage="%(prog)s <statefile.pvsm|script.py> [options]   (--help prints the manual)")
+    parser.format_help = lambda: __doc__.lstrip()
+    add = parser.add_argument
+    n, axis = ('N', int), ('AXIS', normalize_axis)   # for AppendFields
+    add('statefile')
+
+    # Data files
+    add('-d', '--datadir')
+    add('--restrict-to-datadir', action='store_true')
+    add('-f', '--filenames')
+    add('--keep-path', action='append', default=[])
+    add('--allow-missing-data', action='store_true')
+    add('--list-readers', action='store_true')
+
+    # Outputs
+    add('--save-image', '--si', action='store_true')
+    add('--save-animation', '--sa', action='store_true')
+    add('--save-extracts', '--se', action='store_true')
+    add('--save-state', '--ss', action='store_true')
+    add('-i', '--interact', action='store_true')
+    add('-o', '--outputname', default='rendered')
+    add('--suffix', action='store_true')
+
+    # Layout, view and time
+    add('--layout', default='1')
+    add('--view', type=int, default=0)
+    add('--time', type=float, default=math.inf)
+    add('--interp-interval', type=float)
+    add('--list-layouts', action='store_true')
+    add('--list-views', action='store_true')
+
+    # Size and style
+    add('--size', nargs='+', type=int, default=[1920])
+    add('--image-resolution', nargs='+', type=int, default=[0])
+    add('--font-scale', type=float)
+    add('--no-font-scaling', action='store_true')
+    add('--palette', choices=_PALETTE_CHOICES, default='WarmGrayBackground')
+    add('--output-palette', choices=_PALETTE_CHOICES)
+    add('--transparent-background', action='store_true')
+
+    # Camera
+    add('--fit-camera', choices=['fit', 'out'])
+    add('--fit-margin', type=float, default=5.0)
+
+    # Screenshots and animations
+    add('--image-format', choices=['png', 'bmp', 'jpg', 'jpeg', 'tif', 'tiff', 'vtk'],
+        default='png')
+    add('--animation-format', choices=['mp4', 'avi', 'png', 'jpg', 'jpeg', 'ogv', 'tif', 'tiff'],
+        default='mp4')
+    add('--framerate', type=int, default=30)
+    add('--frame-start', type=int, default=0)
+    add('--frame-end', type=int, default=-1)
+    add('--frame-stride', type=int, default=1)
+    add('--bitrate', type=int, default=0)
+    add('--motion-factor', type=float, default=0.1)
+
+    # Colorbars
+    add('--cb-range', action=AppendFields, fields=[n, ('MIN', float), ('MAX', float)])
+    add('--cb-data-range-all', nargs='+', type=int, default=[])
+    add('--cb-data-range-clamp', nargs='+', type=int, default=[])
+    add('--cb-data-range-grow', nargs='+', type=int, default=[])
+    add('--cb-sym', nargs='+', type=int, default=[])
+    add('--cb-share', nargs='+', type=int, action='append', default=[])
+    add('--cb-colormap', action=AppendFields, fields=[n, ('NAME', str)])
+    add('--cb-discretize', action=AppendFields, fields=[n, ('STEPS', int)])
+    add('--cb-title', action=AppendFields, fields=[n, ('TEXT', normalize_title)])
+    add('--list-colorbars', action='store_true')
+    add('--list-colormaps', action='store_true')
+
+    # Plots
+    add('--plot-range', action=AppendFields, fields=[n, axis, ('MIN', float), ('MAX', float)])
+    add('--plot-data-range-all', action=AppendFields, fields=[n, axis])
+    add('--plot-data-range-grow', action=AppendFields, fields=[n, axis])
+    add('--plot-auto', action=AppendFields, fields=[n, axis])
+    add('--plot-sym', action=AppendFields, fields=[n, axis])
+    add('--plot-log', action=AppendFields, fields=[n, axis, ('on|off', on_off)])
+    add('--plot-title', action=AppendFields, fields=[n, ('TEXT', normalize_title)])
+    add('--plot-axis-title', action=AppendFields, fields=[n, axis, ('TEXT', normalize_title)])
+    add('--list-plots', action='store_true')
+    return parser
+
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser()
-
-    # -- Positional --
-    parser.add_argument('statefile', help="State file to load (.pvsm), or ParaView Python script (.py)")
-
-    # -- Input --
-    g_input = parser.add_argument_group('input')
-    g_input.add_argument('-d', '--datadir',
-        help="Change data file directory where Paraview searches for matching file names.",
-        default=None)
-    g_input.add_argument('--restrict-to-datadir',
-        help="Restrict data file loading to the specified --datadir directory only.",
-        action='store_true')
-    g_input.add_argument('-f', '--filenames',
-        help="Dict-formatted string `{ 'readername1': 'filepath1', ... }` to specify filenames \
-            explicitly.",
-        default=None)
-    g_input.add_argument('--keep-path',
-        help="Reader name (see --list-readers) whose file may stay outside --datadir, e.g. a \
-            shared reference file. Its file must still exist. Repeatable.",
-        metavar='READER', action='append', default=[])
-    g_input.add_argument('--allow-missing-data',
-        help="Warn instead of failing when data files are missing or readers still point \
-            outside --datadir.",
-        action='store_true')
-    g_input.add_argument('--list-readers',
-        help="Print the index, name, used flag, and file path of every reader, then continue.",
-        action='store_true')
-
-    # -- Output --
-    g_output = parser.add_argument_group('output')
-    g_output.add_argument('-o', '--outputname',
-        help="Output file name (without extension). All directories will be created if they do \
-            not exist. Existing files will be overwritten. Default: './rendered'",
-        default="rendered")
-    g_output.add_argument('--suffix',
-        help="Append datetime suffix to outputname to avoid overwriting existing files.",
-        action='store_true')
-
-    # -- Layout and view --
-    g_layout = parser.add_argument_group('layout and view')
-    g_layout.add_argument('--layout',
-        help="Layout name or index (one-based) to render, e.g. 1 or \"Layout #1\". Default: 1",
-        default='1')
-    g_layout.add_argument('--view',
-        help="View index (one-based) in layout to render. If not set or < 1, renders all views \
-            in the layout. Default: 0 (all views)",
-        default=0, type=int)
-    g_layout.add_argument('--time',
-        help="Set the time to render, e.g. 10.0. Default: end time",
-        default=float('inf'), type=float)
-    g_layout.add_argument('--interp-interval',
-        help="Set the Discrete Time Step Interval (DT) of every Temporal Interpolator in the state,             giving evenly spaced animation steps. 0 keeps the original time steps.             Error if the state has no Temporal Interpolator. Default: not set",
-        metavar='DT', type=float, default=None)
-    g_layout.add_argument('--size',
-        help="Layout size in pixels. Pass one int for the longest side (other side scaled to preserve aspect ratio) \
-            or two ints for exact width and height (aspect ratio not preserved). \
-            You can preview a size in the Paraview GUI by clicking \"View -> Preview\". Default: 1920",
-        metavar='INT',
-        nargs='+', type=int, default=[1920])
-    g_layout.add_argument('--fit-camera',
-        help="Fit the camera of every rendered 3D view to the visible data, using the data \
-            bounds over the frame window (computed once, no per-frame motion); the view \
-            direction is kept. 'fit': center on the data and move in or out until it just fits. \
-            'out': only move out (or widen a parallel projection, which a view in 2D \
-            interaction mode always has) if the data doesn't fit; otherwise keep the state's \
-            camera. \
-            Only the data bounds are fitted, not annotations (colorbar, axes grid labels, \
-            text): with a colorbar or axes grid shown, use --fit-margin 10 to 20. \
-            Default: not set (camera as in the state)",
-        choices=['fit', 'out'], default=None)
-    g_layout.add_argument('--fit-margin',
-        help="Margin for --fit-camera on each side, in percent of the view size \
-            (0 <= PCT < 50). Default: 5",
-        metavar='PCT', type=float, default=5.0)
-    g_layout.add_argument('--font-scale',
-        help="Multiply every font size in the rendered views (colorbars, chart titles, \
-            axis labels, legends, text annotations, axes grids) by F > 0. Default: sizes \
-            from the state",
-        metavar='F', type=float, default=None)
-    g_layout.add_argument('--palette',
-        help="Color palette for rendering. Aliases: white, black, gray/grey (WarmGray), gradient. \
-            Default: WarmGrayBackground",
-        choices=_PALETTE_CHOICES,
-        default='WarmGrayBackground')
-    g_layout.add_argument('-i', '--interact',
-        help="Interaction with view(s) after loading and rendering.",
-        action='store_true')
-    g_layout.add_argument('--list-layouts',
-        help="Print the index, name, and size of every layout in the state file, then continue.",
-        action='store_true')
-    g_layout.add_argument('--list-views',
-        help="Print the index, type, and size of every view in the selected layout (--layout), "
-             "then continue.",
-        action='store_true')
-
-    # -- Screenshot (--save-image / --si) --
-    g_image = parser.add_argument_group('screenshot (--save-image)')
-    g_image.add_argument('--save-image', '--si',
-        help="Render and save image.",
-        action='store_true')
-    g_image.add_argument('--image-format',
-        help="File format for saving images. Default: png",
-        choices=['png', 'bmp', 'jpg', 'jpeg', 'tif', 'tiff', 'vtk'],
-        default='png')
-    g_image.add_argument('--image-resolution',
-        help="Image resolution for saving rendered files. Pass one int for the longest side (the other \
-            side scaled to preserve aspect ratio) or two ints for exact size. If not specified (or 0), use the size \
-            of the layout (see --size) or the size of the selected view (see --view).",
-        metavar='INT',
-        nargs='+', type=int, default=[0])
-    g_image.add_argument('--no-font-scaling',
-        help="Disable automatic font scaling when saving images and animations.",
-        action='store_true')
-    g_image.add_argument('--transparent-background',
-        help="Enable transparent background when saving images, if supported by the file format.",
-        action='store_true')
-    g_image.add_argument('--output-palette',
-        help="Override color palette when saving images and animations. \
-            Aliases: white, black, gray/grey (WarmGray), gradient.",
-        choices=_PALETTE_CHOICES,
-        default=None)
-
-    # -- Animation (--save-animation / --sa) --
-    g_anim = parser.add_argument_group('animation (--save-animation)')
-    g_anim.add_argument('--save-animation', '--sa',
-        help="Render and save animation.",
-        action='store_true')
-    g_anim.add_argument('--animation-format',
-        help="File format for saving animations.",
-        choices=['mp4', 'avi', 'png', 'jpg', 'jpeg', 'ogv', 'tif', 'tiff'],
-        default='mp4')
-    g_anim.add_argument('--bitrate',
-        help="Bitrate for saving mp4 animations (in bps). If not set, estimated from resolution \
-            and framerate.",
-        default=0, type=int)
-    g_anim.add_argument('--framerate',
-        help="Framerate for saving animations in frames per second. Default: 30",
-        default=30, type=int)
-    g_anim.add_argument('--motion-factor',
-        help="Motion factor for estimating mp4 bitrate. Recommended between [0.05, 0.2]. Default: 0.1",
-        default=0.1, type=float)
-    g_anim.add_argument('--frame-start',
-        help="Start frame index (zero based) for saving extracts and animations. Default: 0",
-        default=0, type=int)
-    g_anim.add_argument('--frame-end',
-        help="End frame index (zero based, inclusive) for saving extracts and animations. \
-            Last frame if negative. Defaults: last frame",
-        default=-1, type=int)
-    g_anim.add_argument('--frame-stride',
-        help="Frame stride for saving extracts and animations. Default: 1",
-        default=1, type=int)
-
-    # -- Extracts (--save-extracts / --se) --
-    g_extract = parser.add_argument_group('extracts (--save-extracts)')
-    g_extract.add_argument('--save-extracts', '--se',
-        help="Save extracts.",
-        action='store_true')
-
-    # -- State (--save-state / --ss) --
-    g_state = parser.add_argument_group('state (--save-state)')
-    g_state.add_argument('--save-state', '--ss',
-        help="Save the state of the layout as a .pvsm file (including absolute data file paths).",
-        action='store_true')
-
-    # -- Colorbars --
-    g_cb = parser.add_argument_group('colorbars')
-    g_cb.add_argument('--list-colorbars',
-        help="Print the index, array name, and current range of each colorbar in the selected "
-             "layout/view, then continue.",
-        action='store_true')
-    g_cb.add_argument('--cb-range',
-        help="Set colorbar N's range to [MIN MAX]. N is 1-based. Repeatable for multiple colorbars.",
-        nargs=3, metavar=('N', 'MIN', 'MAX'),
-        action='append', default=None)
-    g_cb.add_argument('--cb-data-range-all',
-        help="Set colorbar N's range to the global data range across all time steps. "
-             "Accepts one or more 1-based indices.",
-        nargs='+', type=int, metavar='N', default=[])
-    g_cb.add_argument('--cb-data-range-clamp',
-        help="Per-frame: set colorbar N's range to the data range at each time step "
-             "(range can go up or down between frames). Accepts one or more 1-based indices.",
-        nargs='+', type=int, metavar='N', default=[])
-    g_cb.add_argument('--cb-data-range-grow',
-        help="Per-frame: grow colorbar N's range monotonically to include each frame's data "
-             "(range never shrinks). Accepts one or more 1-based indices.",
-        nargs='+', type=int, metavar='N', default=[])
-    g_cb.add_argument('--cb-sym',
-        help="After any --cb-data-range-* mode, symmetrize colorbar N's range around zero: "
-             "[-A, +A] where A = max(|min|, |max|). Accepts one or more 1-based indices.",
-        nargs='+', type=int, metavar='N', default=[])
-    g_cb.add_argument('--cb-share',
-        help="One common range for the colorbars N N ... (two or more): the union of their "
-             "--cb-data-range-all ranges. --cb-sym is applied after the merge and must name all "
-             "colorbars of a group or none. Repeatable for several groups.",
-        nargs='+', type=int, metavar='N',
-        action='append', default=None)
-    g_cb.add_argument('--cb-colormap',
-        help="Set the colormap of colorbar N to a ParaView preset name (case-insensitive). "
-             "N is 1-based. Repeatable. Example preset names: 'Viridis (matplotlib)', "
-             "'Cool to Warm', 'Fast', 'Black-Body Radiation', 'Rainbow Desaturated'.",
-        nargs=2, metavar=('N', 'COLORMAP'),
-        action='append', default=None)
-    g_cb.add_argument('--cb-discretize',
-        help="Divide colorbar N's colormap into STEPS uniform color bands (integer >= 2). "
-             "N is 1-based. Repeatable. Example: --cb-discretize 1 17",
-        nargs=2, metavar=('N', 'STEPS'),
-        action='append', default=None)
-    g_cb.add_argument('--list-colormaps',
-        help="Print a sorted, numbered list of all available ParaView colormap preset names "
-             "(usable with --cb-colormap), then continue.",
-        action='store_true')
-
-    g_cb.add_argument('--cb-title',
-        help="Set the title of colorbar N (a blank text clears it). N is 1-based. Repeatable.",
-        nargs=2, metavar=('N', 'TEXT'),
-        action='append', default=None)
-
-    # -- Plots --
-    g_plot = parser.add_argument_group('plots')
-    g_plot.add_argument('--list-plots',
-        help="Print the index, type, title and axis settings of each plot (chart view) in the "
-             "selected layout/view, then continue.",
-        action='store_true')
-    g_plot.add_argument('--plot-range',
-        help="Fix plot N's AXIS (x, y, left, bottom, right, top) to [MIN MAX]. Repeatable.",
-        nargs=4, metavar=('N', 'AXIS', 'MIN', 'MAX'), action='append', default=None)
-    g_plot.add_argument('--plot-data-range-all',
-        help="Set plot N's AXIS range to the data range over all frames of the frame window "
-             "(plus a 5%% margin). Repeatable.",
-        nargs=2, metavar=('N', 'AXIS'), action='append', default=None)
-    g_plot.add_argument('--plot-data-range-grow',
-        help="Per-frame: grow plot N's AXIS range to include each frame's data (plus a 5%% "
-             "margin). Repeatable.",
-        nargs=2, metavar=('N', 'AXIS'), action='append', default=None)
-    g_plot.add_argument('--plot-auto',
-        help="Use the automatic range for plot N's AXIS (overrides a custom range in the state). "
-             "Repeatable.",
-        nargs=2, metavar=('N', 'AXIS'), action='append', default=None)
-    g_plot.add_argument('--plot-sym',
-        help="Symmetrize plot N's AXIS range around zero. Needs --plot-data-range-all or "
-             "--plot-data-range-grow for the same axis. Repeatable.",
-        nargs=2, metavar=('N', 'AXIS'), action='append', default=None)
-    g_plot.add_argument('--plot-log',
-        help="Turn the logarithmic scale of plot N's AXIS on or off. Repeatable.",
-        nargs=3, metavar=('N', 'AXIS', 'on|off'), action='append', default=None)
-    g_plot.add_argument('--plot-title',
-        help="Set the title of plot N (a blank text clears it). Repeatable.",
-        nargs=2, metavar=('N', 'TEXT'), action='append', default=None)
-    g_plot.add_argument('--plot-axis-title',
-        help="Set the title of plot N's AXIS (a blank text clears it). Repeatable.",
-        nargs=3, metavar=('N', 'AXIS', 'TEXT'), action='append', default=None)
-
-    # -- Parse and validate --
+    """Parse the command line and check the values that don't depend on the state."""
+    parser = build_parser()
     args = parser.parse_args(argv)
 
     if len(args.size) > 2:
@@ -2574,12 +2050,90 @@ def parse_args(argv=None):
         parser.error(f"--fit-margin must be >= 0 and < 50, got {args.fit_margin:g}")
     if args.datadir and args.filenames:
         parser.error("--datadir and --filenames are mutually exclusive")
+    if args.filenames:
+        try:
+            args.filenames = parse_filenames(args.filenames)
+        except ValueError as e:
+            parser.error(str(e))
+    for flag, value in (('--size', min(args.size)), ('--framerate', args.framerate),
+                        ('--motion-factor', args.motion_factor)):
+        if not value > 0:
+            parser.error(f"{flag} must be > 0, got {value:g}")
+    for flag, items in (('--cb-range', args.cb_range), ('--plot-range', args.plot_range)):
+        for *_, lo, hi in items:
+            if not lo < hi:
+                parser.error(f"{flag}: MIN must be less than MAX, got {lo:g} {hi:g}")
+    for _, steps in args.cb_discretize:
+        if steps < 2:
+            parser.error(f"--cb-discretize: STEPS must be >= 2, got {steps}")
 
-    # Resolve palette aliases
+    args.statefile = abspath(args.statefile)
+    args.datadir = abspath(args.datadir) if args.datadir else None
     args.palette = _PALETTE_ALIASES.get(args.palette, args.palette)
     args.output_palette = _PALETTE_ALIASES.get(args.output_palette, args.output_palette)
-
     return args
+
+
+# ----------------------------------------------------------------
+# Outputs
+# ----------------------------------------------------------------
+
+_VIDEO_FORMATS = {'mp4', 'avi', 'ogv'}
+
+_OUTPUT_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff', '.vtk',
+                      '.mp4', '.avi', '.ogv', '.pvsm'}
+
+
+def strip_output_extension(name):
+    """Remove an output extension from name, but keep other dots (run_1.5)."""
+    base, ext = os.path.splitext(name)
+    return base if ext.lower() in _OUTPUT_EXTENSIONS else name
+
+
+def estimate_mp4_bitrate(width, height, framerate=30, motion_factor=0.1,
+                         min_bitrate=200e3, max_bitrate=50e6):
+    """A video bitrate in bits per second, rounded to 0.1 Mbps. Typical motion factors: 0.05 for
+    low, 0.1 for medium and 0.2 for high motion."""
+    if min(width, height, framerate, motion_factor) <= 0:
+        raise ValueError("width, height, framerate and motion_factor must be positive")
+    bitrate = min(max(width * height * framerate * motion_factor, min_bitrate), max_bitrate)
+    return int(round(bitrate / 1e6, 1) * 1e6)
+
+
+def save_state(args, output):
+    path = output + '.pvsm'
+    if path == args.statefile:
+        print("Skipped saving state. Source and destination are the same file:", path)
+        return
+    print("Saving state to:", path)
+    SaveState(path)
+
+
+def save_image(args, output, target, options):
+    path = f"{output}.{args.image_format}"
+    print("Saving screenshot to:", path)
+    SaveScreenshot(path, target, TransparentBackground=args.transparent_background, **options)
+
+
+def save_animation(args, output, target, options, frame_options):
+    path = f"{output}.{args.animation_format}"
+    width, height = options['ImageResolution']
+    details = f"{width} x {height}, {args.framerate} fps"
+    if args.animation_format in _VIDEO_FORMATS:
+        bitrate = args.bitrate or estimate_mp4_bitrate(
+            width, height, args.framerate, args.motion_factor)
+        details += f", {bitrate / 1e6:.1f} Mbps"
+        options = {**options, 'BitRate': bitrate}
+    print(f"Saving animation ({details}): {path}")
+    SaveAnimation(path, target, scene=GetAnimationScene(), SaveAllViews=args.view < 1,
+                  **options, **frame_options)
+
+
+def save_extracts(output, frame_options):
+    path = output + '_extracts'
+    print(f"Saving extracts: {path}")
+    SaveExtracts(ExtractsOutputDirectory=path, **frame_options)
+
 
 # ----------------------------------------------------------------
 # Main
@@ -2587,303 +2141,101 @@ def parse_args(argv=None):
 
 def main(argv=None):
     args = parse_args(argv)
+    if paraview is None:
+        raise SystemExit("error: run this script with pvbatch or pvpython")
+    if not os.path.isfile(args.statefile):
+        raise SystemExit(f"error: state file not found: {args.statefile}")
+    version = GetParaViewVersion()
+    version_warning = paraview_version_warning((version.major, version.minor))
+    if version_warning:
+        warn(version_warning)
 
-    if paraview is not None:
-        v = GetParaViewVersion()
-        msg = paraview_version_warning((v.major, v.minor))
-        if msg:
-            warn(msg)
-
-    outputname = strip_output_extension(args.outputname)
+    output = strip_output_extension(args.outputname)
     if args.suffix:
-        outputname += "_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        output += datetime.datetime.now().strftime("_%Y%m%d_%H%M%S")
+    output = abspath(output)
 
-    font_scaling = "Do not scale fonts" if args.no_font_scaling else "Scale fonts proportionally"
+    # -- State, views and data files --
 
     if args.list_colormaps:
         print_colormaps()
+    load_state(args)
+    layout, views = select_views(args)
+    check_readers(args, views)
 
-    # ----------------------------------------------------------------
-    # Load state file with modified data file paths
-    # ----------------------------------------------------------------
+    # -- Time steps, size and style --
 
-    datadir = abspath(args.datadir) if args.datadir else None
-    filenames = parse_filenames(args.filenames) if args.filenames else None
-
-    if args.statefile.lower().endswith('.py'):
-        load_python_state(abspath(args.statefile), datadir, filenames, args.restrict_to_datadir)
-    else:
-        LoadState(abspath(args.statefile),
-            data_directory=datadir,
-            filenames=filenames,
-            restrict_to_data_directory=args.restrict_to_datadir,
-        )
-
-    # Not earlier: a script gets the camera reset of its first Render(), as in pvpython
-    paraview.simple._DisableFirstRenderCameraReset()
-    SetActiveSource(None)
-
-    if args.list_layouts:
-        print_layouts(GetLayouts())
-
-    # ----------------------------------------------------------------
-    # Pick layout, view, time, etc.
-    # ----------------------------------------------------------------
-
-    # Pick the layout by index or name
-    layout_items = list(GetLayouts().items())
-    layout_names = [key[0] for key, _ in layout_items]
-    layout = layout_items[resolve_layout_index(args.layout, layout_names)][1]
-
-    if args.list_views:
-        print_views(layout, GetViewsInLayout(layout))
-
-    # Remove all other layouts
-    for other in GetLayouts().values():
-        if other is not layout:
-            RemoveLayout(other)
-
-    # Pick the view in the layout by index (if specified)
-    if args.view > 0:
-        is_layout = False
-        i_view = args.view - 1
-        views = GetViewsInLayout(layout)
-        try:
-            layout_or_view = views[i_view]
-        except IndexError:
-            raise SystemExit(f"error: View index {args.view} out of range, must be between 1 and {len(views)}")
-    else:
-        is_layout = True
-        layout_or_view = layout
-
-    # Views being rendered: the selected view, or all views in the selected layout
-    rendered_views = GetViewsInLayout(layout) if is_layout else [layout_or_view]
-
-    # --list-readers, --keep-path, missing data and template-run fallback checks
-    check_readers(args, rendered_views, datadir)
-
-    # --interp-interval (before anything reads TimestepValues)
     if args.interp_interval is not None:
         apply_interp_interval(args.interp_interval)
-        # Make the animation follow the new time steps (play mode, frame count, end time)
-        GetAnimationScene().UpdateAnimationUsingDataTimeSteps()
-        extra = unsuppressed_time_sources()
-        if extra:
-            warn('these sources still add their own time steps to the animation '
-                 '(set "Ignore Time" on them in ParaView): ' + ', '.join(extra))
-
     if args.font_scale is not None:
-        apply_font_scale(rendered_views, args.font_scale)
-
-    if len(args.size) == 1:
-        current_w, current_h = layout.GetSize()
-        layout.SetSize(*fit_to_box(current_w, current_h, args.size[0]))
-    else:
-        layout.SetSize(*args.size)
+        apply_font_scale(views, args.font_scale)
+    target, resolution = set_size(args, layout, views)
     LoadPalette(args.palette)
+    time, times, frame_window = select_frames(args)
+    refresh_chart_representations(views, time)
 
-    # Get the actual resolution for saving images and animations
-    ir = args.image_resolution
-    if ir[0] < 1:
-        if layout_or_view.IsA("vtkSMViewProxy"):
-            image_res = tuple(layout_or_view.ViewSize)
-        else:
-            image_res = tuple(layout_or_view.GetSize())
-    elif len(ir) == 1:
-        if layout_or_view.IsA("vtkSMViewProxy"):
-            base = layout_or_view.ViewSize
-        else:
-            base = layout_or_view.GetSize()
-        image_res = fit_to_box(base[0], base[1], ir[0])
-    else:
-        image_res = tuple(ir)
+    # -- Colorbars, plots and cameras --
 
-    # Set the time
-    animation_scene = GetAnimationScene()
-    if args.time == float('inf'):
-        animation_scene.TimeKeeper.Time = animation_scene.EndTime
-    else:
-        animation_scene.TimeKeeper.Time = args.time
-
-    # The frames SaveAnimation's FrameWindow counts: the time steps in 'Snap To TimeSteps'
-    # mode (also after --interp-interval), the scene's NumberOfFrames in 'Sequence' mode
-    frame_times = animation_frame_times(animation_scene)
-    frame_start, frame_end = resolve_frame_window(
-        args.frame_start, args.frame_end, args.frame_stride, max(1, len(frame_times)))
-    framewindow = [frame_start, frame_end]
-
-    # Charts: push the block selection ParaView restores once the data is read (after the
-    # data checks, so missing files fail cleanly first; before the plot ranges)
-    refresh_chart_representations(rendered_views, animation_scene.TimeKeeper.Time)
-
-    # ----------------------------------------------------------------
-    # Colorbar limits
-    # ----------------------------------------------------------------
-
-    views_for_cb = rendered_views
-    colorbars = enumerate_colorbars(views_for_cb)
-
+    colorbars = dict(enumerate(enumerate_colorbars(views), 1))
+    plots = dict(enumerate(enumerate_plots(views), 1))
     validate_colorbar_args(args, len(colorbars))
-
-    # Validate the plot arguments too before any colorbar change or per-frame precompute
-    plots = enumerate_plots(rendered_views)
     plot_specs = build_plot_specs(args, len(plots))
-
     if args.list_colorbars:
         print_colorbars(colorbars)
-
-    apply_colorbar_colormaps(args, colorbars)
-    apply_colorbar_discretize(args, colorbars)
-    apply_colorbar_titles(args, colorbars, views_for_cb)
-    apply_static_colorbar_limits(args, colorbars, views_for_cb)
-
-    # Precompute per-frame ranges for --cb-data-range-clamp / --cb-data-range-grow.
-    # Always computed over the animation frame window so that grow accumulates from
-    # frame_start; --save-image at a time in the window uses the entry at that time.
-    anim_frame_times = (
-        frame_times[frame_start : frame_end + 1 : args.frame_stride]
-        if frame_times else [animation_scene.TimeKeeper.Time]
-    )
-    dynamic_ranges = precompute_dynamic_colorbar_ranges(
-        args, colorbars, views_for_cb, animation_scene, anim_frame_times
-    )
-    # A screenshot time outside the window gets its own ranges and camera fit
-    # (apply_screenshot_time); anim_frame_times stays the window's for --sa/--se
-    shot_time = animation_scene.TimeKeeper.Time
-    shot_apart = bool(args.save_image) and shot_time not in anim_frame_times
-
-    # ----------------------------------------------------------------
-    # Plots: static settings, data ranges, per-frame precompute
-    # ----------------------------------------------------------------
-
     if args.list_plots:
         print_plots(plots)
-    apply_plot_static(plot_specs, plots, build_chart_titles(args))
 
-    # --plot-data-range-all (applied now) and -grow (per frame, with the colorbar ranges)
-    static_plot_ranges, dynamic_plot_ranges = precompute_plot_ranges(
-        plot_specs, plots, anim_frame_times)
-    for (n, axis), (lo, hi) in static_plot_ranges.items():
-        apply_plot_axis_range(plots[n - 1], axis, lo, hi)
+    apply_colorbar_appearance(args, colorbars, views)
+    apply_static_colorbar_ranges(args, colorbars)
+    apply_plot_settings(plot_specs, plots, args.plot_title)
 
-    dynamic = {'colorbars': dynamic_ranges or {}, 'plots': dynamic_plot_ranges}
-    has_dynamic = bool(dynamic['colorbars'] or dynamic['plots'])
+    compute_settings = functools.partial(
+        FrameSettings, args, views, colorbars, plots, plot_specs, times)
+    settings = image_settings = compute_settings()
+    if args.save_image and time not in times:
+        image_settings = compute_settings(at_time=time)
+    settings.apply()
 
-    # ----------------------------------------------------------------
-    # Camera fit (once, from the bounds over the same frame window)
-    # ----------------------------------------------------------------
+    # -- Outputs --
 
-    cameras_before_fit = window_cameras = None
-    if args.fit_camera:
-        cameras_before_fit = save_cameras(rendered_views)
-        apply_camera_fit(rendered_views, anim_frame_times, args.fit_camera, args.fit_margin)
-        window_cameras = save_cameras(rendered_views)
+    options = {'ImageResolution': resolution,
+               'FontScaling': "Do not scale fonts" if args.no_font_scaling
+                              else "Scale fonts proportionally",
+               'OverrideColorPalette': args.output_palette}
+    frame_options = {'FrameRate': args.framerate, 'FrameStride': args.frame_stride,
+                     'FrameWindow': frame_window}
+    if args.save_state or args.save_image or args.save_animation:
+        os.makedirs(dirname(output), exist_ok=True)
 
-    # ----------------------------------------------------------------
-    # Postprocessing actions
-    # ----------------------------------------------------------------
-
-    # Start interaction
     if args.interact:
         print("Interacting with view. Press 'q' in viewer to continue ...")
-        if layout_or_view.IsA("vtkSMViewProxy"):
-            Interact(layout_or_view)
-        else:
-            for view in GetViewsInLayout(layout_or_view):
-                Interact(view)
+        for view in views:
+            Interact(view)
 
-    # Save state
     if args.save_state:
-        file_state = abspath(outputname) + '.pvsm'
+        save_state(args, output)
 
-        if abspath(args.statefile) == abspath(file_state):
-            print("Skipped saving state. Source and destination are the same file:", file_state)
-        else:
-            os.makedirs(dirname(file_state), exist_ok=True)
-            print("Saving state to:", file_state)
-            SaveState(file_state)
-
-    # Save image
     if args.save_image:
-        file_img = abspath(outputname) + '.' + args.image_format
-        os.makedirs(dirname(file_img), exist_ok=True)
-
-        if shot_apart:
-            apply_screenshot_time(args, shot_time, anim_frame_times, colorbars, views_for_cb,
-                                  plot_specs, plots, rendered_views, cameras_before_fit)
-        elif has_dynamic:
-            apply_dynamic_ranges_at_time(dynamic, shot_time)
-        update_colorbar_data_ranges(rendered_views, shot_time)
-
-        print("Saving screenshot to:", file_img)
-
-        SaveScreenshot(file_img, layout_or_view,
-            ImageResolution=image_res,
-            FontScaling=font_scaling,
-            OverrideColorPalette=args.output_palette,
-            TransparentBackground=args.transparent_background,
-        )
-
-        if shot_apart and (args.save_animation or args.save_extracts):
-            # Back to the window's plot ranges and camera fit (the cue sets the per-frame ranges)
-            for (n, axis), (lo, hi) in static_plot_ranges.items():
-                apply_plot_axis_range(plots[n - 1], axis, lo, hi)
-            if window_cameras is not None:
-                restore_cameras(window_cameras)
+        if image_settings is not settings:
+            image_settings.apply()
+        image_settings.apply_per_frame(time)
+        update_colorbar_data_ranges(views, time)
+        save_image(args, output, target, options)
 
     if args.save_animation or args.save_extracts:
-        add_data_range_cue(rendered_views, animation_scene)
-
-    # Save animation
-    if args.save_animation:
-        file_ani = abspath(outputname) + '.' + args.animation_format
-        os.makedirs(dirname(file_ani), exist_ok=True)
-
-        is_video = args.animation_format.lower() in _VIDEO_FORMATS
-
-        if is_video:
-            bitrate = args.bitrate or estimate_mp4_bitrate(*image_res, args.framerate, args.motion_factor)
-            print(f"Saving animation ({image_res[0]} x {image_res[1]}, {args.framerate} fps, {bitrate / 1e6:.1f} Mbps): {file_ani}")
-        else:
-            print(f"Saving animation ({image_res[0]} x {image_res[1]}, {args.framerate} fps): {file_ani}")
-
-        ani_kwargs = dict(
-            scene=animation_scene,
-            SaveAllViews=is_layout,
-            ImageResolution=image_res,
-            FontScaling=font_scaling,
-            FrameRate=args.framerate,
-            FrameStride=args.frame_stride,
-            FrameWindow=framewindow,
-            OverrideColorPalette=args.output_palette,
-        )
-        if is_video:
-            ani_kwargs['BitRate'] = bitrate
-
-        dynamic_cue = build_dynamic_cue(dynamic, animation_scene) if has_dynamic else None
-
-        SaveAnimation(file_ani, layout_or_view, **ani_kwargs)
-
-        if dynamic_cue is not None:
-            animation_scene.Cues.remove(dynamic_cue)
-
-    # Save extracts
-    if args.save_extracts:
-        extractsdir = abspath(outputname + '_extracts')
-
-        print(f"Saving extracts: {extractsdir}")
-
-        SaveExtracts(
-            ExtractsOutputDirectory=extractsdir,
-            FrameRate=args.framerate,  # if the extractor supports it
-            FrameStride=args.frame_stride,
-            FrameWindow=framewindow,
-        )
+        if image_settings is not settings:
+            settings.apply()
+        with (tick_callback(functools.partial(update_colorbar_data_ranges, views)),
+              tick_callback(settings.apply_per_frame)):
+            if args.save_animation:
+                save_animation(args, output, target, options, frame_options)
+            if args.save_extracts:
+                save_extracts(output, frame_options)
 
 
 def run_file(path, name):
-    """Run the script path as the module name and return the module. It stays in sys.modules:
-    programmable filters of a script run as __main__ can use the script's names later."""
+    """Run the script path as the module name and return the module. It stays in sys.modules,
+    where cue scripts and programmable filters find its names."""
     module = types.ModuleType(name)
     module.__file__ = path
     sys.modules[name] = module
@@ -2893,14 +2245,9 @@ def run_file(path, name):
 
 
 def run_as_module():
-    """
-    Run main() from a copy of this script loaded as the module 'pvrender'.
-
-    ParaView runs the scripts of programmable sources and filters in the __main__ namespace,
-    after 'from numpy import *' and the like. That replaces builtins (abs, all, any, divmod,
-    max, min, sum) there, and a script's 'global' names can replace anything else. Functions
-    of a module of its own don't see those names.
-    """
+    """Run main() from a copy of this script loaded as the module 'pvrender'. ParaView runs the
+    scripts of programmable sources and filters in the __main__ namespace, where they can
+    replace any name, also builtins like max."""
     run_file(__file__, 'pvrender').main()
 
 

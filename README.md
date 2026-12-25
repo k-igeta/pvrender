@@ -5,7 +5,7 @@ with many customizable options.
 
 Automate your scientific visualization workflow, without coding in ParaView's Python API.
 
-Designed to facilite rendering your ParaView state files on the command line and with
+Designed to facilitate rendering your ParaView state files on the command line and with
 AI agents. All you need is:
 
 - Your ParaView state file (`.pvsm`, or [`.py`](#python-scripts-as-input)) created in the GUI
@@ -51,6 +51,10 @@ compatibility layer.
 pvpython pvrender.py <statefile.pvsm|script.py> [options]
 pvbatch  pvrender.py <statefile.pvsm|script.py> [options]
 ```
+
+The script is self-documenting: `python pvrender.py --help` prints a manual with instructions, all
+options and examples, so a copy of `pvrender.py` in your project is all that you or an AI agent
+need.
 
 Use `pvpython` for interactive use before saving outputs (`--interact`). For non-interactive
 usage, add `--force-offscreen-rendering` before the script name to suppress the render window
@@ -131,9 +135,9 @@ pvpython pvrender.py scene.pvsm --font-scale 1.5 --save-image
 pvpython pvrender.py scene.pvsm -o results/mises_stress --save-image --palette white
 ```
 
-**Save a screenshot of a specific view at 640 px wide (height scaled to preserve aspect ratio):**
+**Save a screenshot of a single view:**
 ```bash
-pvpython pvrender.py scene.pvsm --save-image --view 2 --image-resolution 640
+pvpython pvrender.py scene.pvsm --save-image --view 2
 ```
 
 **Save a screenshot at a specific time, 1920×1080, JPEG:**
@@ -215,7 +219,7 @@ pvpython pvrender.py scene.pvsm --cb-data-range-grow 1 2 --cb-sym 1 2 --save-ani
 |---|---|
 | `statefile` | Path to the `.pvsm` state file or [`.py` script](#python-scripts-as-input) to load (required) |
 | `-d`, `--datadir DIR` | Redirect all data file paths to a new directory (matched by filename) |
-| `--restrict-to-datadir` | Only load files found inside `--datadir`; fail on missing files |
+| `--restrict-to-datadir` | Python scripts: error if any reader file is not found in `--datadir`. No effect on `.pvsm` files (ParaView 6.2) |
 | `-f`, `--filenames DICT` | Explicitly map reader names to new file paths: `"{'reader.pvd': 'path/to/file.pvd'}"` |
 | `--list-readers` | Print the index, name, used flag, and file path of every reader, then continue |
 | `--keep-path READER` | Allow reader `READER` (name from `--list-readers`) to stay outside `--datadir`, e.g. a shared reference file. Its file must still exist. Repeatable. An unknown name is an error |
@@ -276,7 +280,7 @@ Differences from a `.pvsm`:
 | `--list-views` | Print the index, type, and size of every view in the selected layout, then continue |
 | `--view INDEX` | One-based index of a single view within the layout. Default: `0` (all views) |
 | `--interp-interval DT` | Set the Discrete Time Step Interval of every Temporal Interpolator in the state, giving evenly spaced time steps. `0` keeps the original steps. Error if the state has no Temporal Interpolator or `DT < 0`. Warns if other sources still add their own time steps (set "Ignore Time" on them in ParaView). `--frame-*` indices count the new steps. Default: not set |
-| `--size N` / `--size W H` | Layout size in pixels. One value sets the longest side and preserves aspect ratio; two values set exact size. Default: `1920` |
+| `--size N` / `--size W H` | Layout size in pixels. One value sets the longest side and preserves aspect ratio; two values set exact size. Text has a fixed size in pixels, so it takes up more of a smaller image. Default: `1920` |
 | `--fit-camera fit\|out` | Fit the camera of each rendered 3D view to the visible data, using the data bounds over the frame window (computed once, so the camera does not move between frames). The view direction and view up are kept. `fit`: center on the data and move in or out until it just fits. `out`: only move out (or widen a parallel projection, which a view in 2D interaction mode always has) when the data does not fit; otherwise the state's camera is kept exactly. Chart and spreadsheet views are not changed. Warns when a representation has a non-identity Translation/Scale/Orientation (the fit uses the untransformed data bounds) and when a view shows nothing (its camera is left unchanged). Only the data bounds are fitted, not annotations (colorbar, axes grid labels, text): when the state shows a colorbar or an axes grid, use `--fit-margin 10` to `20` so they do not overlap the data or get clipped. Default: not set (camera as in the state) |
 | `--fit-margin PCT` | Margin on each side for `--fit-camera`, in percent of the view size (`0 <= PCT < 50`). Default: `5` |
 | `--font-scale F` | Multiply every font size in the rendered views by `F > 0`: colorbar titles and labels, chart titles, axis titles and labels, legends, text annotations and axes grids. Sizes are rounded half up, minimum 1. Positions stay as in the state, so a large factor can make text overlap. Proportional font scaling of saved outputs still applies on top (see `--no-font-scaling`). Default: the sizes in the state |
@@ -411,7 +415,7 @@ To clear a title (`--plot-title`, `--plot-axis-title`, `--cb-title`) pass a sing
 |---|---|
 | `--save-image`, `--si` | Save a screenshot |
 | `--image-format FMT` | Format: `png` (default), `bmp`, `jpg`, `jpeg`, `tif`, `tiff`, `vtk` |
-| `--image-resolution N` / `--image-resolution W H` | Override output image resolution (independent of `--size`). One value sets the longest side |
+| `--image-resolution N` / `--image-resolution W H` | Override output image resolution (independent of `--size`). One value sets the longest side. Text keeps its proportions only at 2, 3, ... times the size of the layout or view, otherwise it is larger. The labels of axes grids are not scaled |
 | `--output-palette NAME` | Override background palette for the saved image only |
 | `--transparent-background` | Save with a transparent background (PNG/TIFF only) |
 | `--no-font-scaling` | Disable proportional font scaling |
@@ -457,9 +461,16 @@ Note: for a scene in `Sequence` mode, ParaView 6.1's SaveAnimation skips frame s
 
 ## Implementation
 
-pvrender only inspects representations that already exist in the state and never creates new ones, so renders show exactly what the GUI state shows (colorbar ranges and camera fits ignore sources the state does not display).
+`pvrender.py` is a single file. `main()` loads the state, selects the views, checks the data
+files, applies the options and saves the outputs. The docstring at its top is the manual that
+`--help` prints; keep it and the option tables here up to date (a unit test compares both with the
+options that exist).
 
-Chart representations of composite data (e.g. Plot Data Over Time) only get their saved block selection back from ParaView once their input has been read, and pvbatch would not pass it on before rendering, so such a chart came out empty. pvrender reads the inputs of the displayed charts after loading and passes the saved selection on, so the charts draw the series the state shows. No chart setting is changed.
+pvrender only inspects representations that exist in the state and never creates new ones, so
+renders show exactly what the GUI state shows. Colorbar ranges and camera fits ignore sources
+that the state does not display.
+
+The tests run with `pytest` and need `pvbatch` on the `PATH` for the integration tests.
 
 Pull requests to fix bugs or improve functionality are welcome!
 

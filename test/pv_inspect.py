@@ -7,7 +7,7 @@ Run under pvbatch:
 
 Runs pvrender.main() with the given arguments, then writes a JSON report of
 the resulting ParaView state (time, layout size, colorbars, plots, cameras,
-temporal interpolators, font sizes, colorbar texts drawn in saved frames) to
+temporal interpolators, font sizes, colorbars drawn in saved frames) to
 REPORT_JSON. The report is only written when main() returns normally.
 """
 
@@ -29,7 +29,7 @@ _AXES = ("Bottom", "Left", "Right", "Top")
 def _colorbar_report(views):
     out = []
     for cb in pvrender.enumerate_colorbars(views):
-        lut = cb["lut"]
+        lut = cb.lut
         pts = list(lut.RGBPoints)
         titles, data_ranges = [], []
         for view in views:
@@ -38,7 +38,7 @@ def _colorbar_report(views):
                         and rep.LookupTable == lut):
                     titles.append(rep.Title)
                     data_ranges.append([rep.DataRangeMin, rep.DataRangeMax])
-        out.append({"array": cb["array_name"],
+        out.append({"array": cb.array_name,
                     "range": [pts[0], pts[-4]],
                     "titles": titles,
                     "data_ranges": data_ranges})
@@ -46,12 +46,8 @@ def _colorbar_report(views):
 
 
 def _plot_report(views):
-    enumerate_plots = getattr(pvrender, "enumerate_plots", None)
-    if enumerate_plots is None:
-        return []
     out = []
-    for plot in enumerate_plots(views):
-        view = plot["view"] if isinstance(plot, dict) else plot
+    for view in pvrender.enumerate_plots(views):
         axes = {}
         for ax in _AXES:
             axes[ax] = {
@@ -151,10 +147,11 @@ def _font_report(views):
     return out
 
 
-def _record_drawn_data_ranges(action):
+def _record_drawn_colorbars(action):
     """Wrap pvrender's function action (SaveAnimation or SaveExtracts). Returns a list that
-    gets [time, min, max] of every colorbar's Min/Max text at every render during action:
-    the text in the saved frames, which can be wrong although it is right after the run."""
+    gets {"time", "text", "range"} of every colorbar at every render during action: the
+    Min/Max text and the color map range in the saved frames, which can be wrong although
+    they are right after the run."""
     save, drawn = getattr(pvrender, action), []
 
     def recording_save(*args, **kwargs):
@@ -165,9 +162,10 @@ def _record_drawn_data_ranges(action):
                 if rep.GetXMLName() == "ScalarBarWidgetRepresentation":
                     actor = rep.GetClientSideObject().GetRepresentation().GetScalarBarActor()
                     observers.append((window, window.AddObserver(
-                        "EndEvent", lambda *_, actor=actor: drawn.append(
-                            [time_keeper.Time, actor.GetDataRangeMin(),
-                             actor.GetDataRangeMax()]))))
+                        "EndEvent", lambda *_, actor=actor: drawn.append({
+                            "time": time_keeper.Time,
+                            "text": [actor.GetDataRangeMin(), actor.GetDataRangeMax()],
+                            "range": list(actor.GetLookupTable().GetRange())}))))
         save(*args, **kwargs)
         for window, tag in observers:
             window.RemoveObserver(tag)
@@ -178,8 +176,8 @@ def _record_drawn_data_ranges(action):
 
 def main():
     report_path, pv_args = sys.argv[1], sys.argv[2:]
-    drawn_data_ranges = {action: _record_drawn_data_ranges(action)
-                         for action in ("SaveAnimation", "SaveExtracts")}
+    drawn_colorbars = {action: _record_drawn_colorbars(action)
+                       for action in ("SaveAnimation", "SaveExtracts")}
     pvrender.main(pv_args)
 
     scene = GetAnimationScene()
@@ -200,7 +198,7 @@ def main():
         "cameras": _camera_report(views),
         "fonts": _font_report(views),
         "interpolators": interpolators,
-        "drawn_data_ranges": drawn_data_ranges,
+        "drawn_colorbars": drawn_colorbars,
     }
     with open(report_path, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2)

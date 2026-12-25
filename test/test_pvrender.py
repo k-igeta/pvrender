@@ -1,31 +1,20 @@
 """
-Tests for pvrender.py
+Tests for pvrender.py: unit tests with plain Python, integration tests with pvbatch (skipped
+if it is not on PATH). Integration tests write to test/output/<test name>/ (gitignored).
 
-Unit tests (plain pytest, no ParaView required):
-  - estimate_mp4_bitrate
-  - parse_filenames
-  - palette alias resolution
-
-Integration tests (require pvbatch on PATH):
-  - save-image / save-animation / save-state
-  - --size with 1 or 2 values
-  - --image-resolution with 1 or 2 values
-  - --output-palette / --palette aliases
-  - --frame-start / --frame-end / --frame-stride
-  - --suffix
-
-Output is written to test/output/<test_name>/ which is gitignored.
-
-Run:
-    pytest test/test_pvrender.py               # unit tests only (fast)
-    pytest test/test_pvrender.py -m integration # integration tests (needs pvbatch)
-    pytest test/test_pvrender.py               # runs all (integration skipped if no pvbatch)
+    pytest test/test_pvrender.py                       # all
+    pytest test/test_pvrender.py -m "not integration"  # unit tests
+    pytest test/test_pvrender.py -m integration        # integration tests
 """
 
+import argparse
 import itertools
 import json
 import math
 import os
+import re
+import shlex
+import shutil
 import struct
 import subprocess
 import sys
@@ -145,7 +134,7 @@ def fixtures():
 
 
 # ----------------------------------------------------------------
-# Unit tests — estimate_mp4_bitrate
+# Unit tests — import, estimate_mp4_bitrate
 # ----------------------------------------------------------------
 
 def test_pvrender_imports_without_paraview():
@@ -160,7 +149,58 @@ def test_script_with_bom_starts(tmp_path):
     r = subprocess.run([sys.executable, str(script), "--help"],
                        capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stderr
-    assert "usage:" in r.stdout
+    assert "USAGE" in r.stdout
+
+
+class TestManual:
+    """The module docstring is the manual that --help prints."""
+
+    MANUAL = pvrender.__doc__
+    OPTIONS = {o for action in pvrender.build_parser()._actions for o in action.option_strings}
+
+    def test_help_prints_manual(self):
+        r = subprocess.run([sys.executable, SCRIPT, "--help"],
+                           capture_output=True, text=True, timeout=600)
+        assert r.returncode == 0, r.stderr
+        assert r.stdout.strip() == self.MANUAL.strip()
+
+    def test_lists_exactly_the_options(self):
+        section = self.MANUAL.split("\nOPTIONS\n")[1].split("\nNOTES\n")[0]
+        entries = [line for line in section.splitlines() if re.match(r"    -", line)]
+        listed = {o for line in entries for o in re.findall(r"(?<!\S)--?[a-z][a-z-]*", line[:31])}
+        assert listed == self.OPTIONS - {"-h", "--help"}
+
+    @pytest.mark.parametrize("name", ["manual", "README.md"])
+    def test_names_exactly_the_options(self, name):
+        text = self.MANUAL
+        if name != "manual":
+            with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+                text = f.read()
+        named = set(re.findall(r"(?<![\w-])--[a-z][a-z-]*[a-z]", text))
+        assert named - self.OPTIONS <= {"--force-offscreen-rendering", "--cb", "--list", "--frame",
+                                        "--cb-data-range", "--plot-data-range", "--version"}
+        assert {o for o in self.OPTIONS if o.startswith("--")} - named <= {"--help"}
+
+    def test_defaults(self):
+        args = pvrender.parse_args(["x.pvsm"])
+        entries = re.findall(r"^    (?:-\w, )?--([a-z-]+)((?:.*\n(?!    -|\n))*.*)", self.MANUAL, re.M)
+        defaults = {name: m.group(1) for name, text in entries
+                    if (m := re.search(r"\(default:\s+([\w.-]+)", text))}
+        assert defaults.pop("time") == "end"
+        assert len(defaults) >= 11
+        for name, documented in defaults.items():
+            value = getattr(args, name.replace("-", "_"))
+            value = value[0] if isinstance(value, list) else value
+            assert type(value)(documented) == value, name
+
+    def test_examples_parse(self):
+        text = self.MANUAL.replace("\\\n", "")
+        examples = re.findall(r"^ +(?:pvbatch|pvpython) +pvrender\.py (scene.*)$", text, re.M)
+        assert len(examples) > 30
+        for example in examples:
+            args = pvrender.parse_args(shlex.split(example))
+            pvrender.validate_colorbar_args(args, 2)
+            pvrender.build_plot_specs(args, 2)
 
 
 class TestEstimateMp4Bitrate:
@@ -212,7 +252,7 @@ class TestEstimateMp4Bitrate:
 
 
 # ----------------------------------------------------------------
-# Unit tests — parse_filenames
+# Unit tests — fit_to_box, parse_filenames
 # ----------------------------------------------------------------
 
 class TestFitToBox:
@@ -257,6 +297,62 @@ class TestParseFilenames:
 
     def test_empty_dict(self):
         assert parse_filenames("{}") == []
+
+
+@pytest.mark.parametrize("flags, message", [
+    (["-f", "notadict"], "--filenames"),
+    (["-f", "['a']"], "must be a dictionary"),
+    (["--size", "0"], "--size must be > 0"),
+    (["--framerate", "0"], "--framerate must be > 0"),
+    (["--motion-factor", "0"], "--motion-factor must be > 0"),
+    (["--cb-range", "x", "0", "1"], "N: invalid int value: 'x'"),
+    (["--cb-discretize", "1", "1"], "STEPS must be >= 2"),
+    (["--plot-auto", "1", "z"], "AXIS: unknown plot axis 'z'"),
+    (["--plot-log", "1", "x", "maybe"], "must be on or off"),
+])
+def test_parse_errors(capsys, flags, message):
+    with pytest.raises(SystemExit):
+        pvrender.parse_args(["x.pvsm", *flags])
+    err = capsys.readouterr().err
+    assert "error: " in err and message in err
+
+
+# ----------------------------------------------------------------
+# Unit tests — ranges
+# ----------------------------------------------------------------
+
+def test_range_union():
+    union = pvrender.range_union
+    assert union(None, None) is None
+    assert union(None, [1, 2]) == (1, 2) == union((1, 2), None)
+    assert union((0, 2), (1, 5)) == (0, 5)
+    assert union((0, 2), (1e299, -1e299)) == (0, 2)     # VTK's range of an empty array
+    assert union(None, (math.nan, math.nan)) is None
+    assert pvrender.union_of([None, (1, 2), (-1, 0)]) == (-1, 2)
+    assert pvrender.union_of([]) is None
+
+
+def test_range_times():
+    times = pvrender.range_times
+    for mode in ("all", "grow", "clamp"):
+        assert times([1, 2, 3], None, mode) == [1, 2, 3]
+    assert times([1, 2, 3], 2.5, "all") == [1, 2, 3, 2.5]
+    assert times([1, 2, 3], 2.5, "grow") == [1, 2, 2.5]
+    assert times([1, 2, 3], 2.5, "clamp") == [2.5]
+
+
+def test_collect_entries(capsys):
+    ranges = {0: (1, 2), 1: None, 2: (3, 4)}
+    assert pvrender.collect_entries(ranges.get, [0, 1, 2], "X") == [[0, 1, 2], [2, 3, 4]]
+    assert "X: no data range found in 1 frame(s)" in capsys.readouterr().err
+    assert pvrender.collect_entries(ranges.get, [1], "X") == []
+    assert "range left as in state" in capsys.readouterr().err
+
+
+def test_apply_ranges_nearest_entry():
+    applied = []
+    pvrender.apply_ranges([(lambda *r: applied.append(r), [[0, 1, 2], [1, 3, 4]])], 0.6)
+    assert applied == [(3, 4)]
 
 
 # ----------------------------------------------------------------
@@ -329,12 +425,10 @@ def test_version_warning():
 
 
 @pytest.mark.parametrize("cb_range", [
-    [['1', 'abc', '5']], [['1', '5', '1']], [['1', '1', '1']]])
-def test_validate_cb_range_non_numeric_and_order(cb_range):
-    args = pvrender.parse_args(["x.pvsm"])
-    args.cb_range = cb_range
+    ['x', '1', '5'], ['1', 'abc', '5'], ['1', '5', '1'], ['1', '1', '1'], ['1', 'nan', '1']])
+def test_cb_range_non_numeric_and_order(cb_range):
     with pytest.raises(SystemExit):
-        pvrender.validate_colorbar_args(args, 2)
+        pvrender.parse_args(["x.pvsm", "--cb-range", *cb_range])
 
 
 def test_validate_cb_range_ok():
@@ -363,15 +457,15 @@ class _FakeLut:
 
 
 def _apply_limits(monkeypatch, data, *flags, luts=None):
-    """Run apply_static_colorbar_limits on fake colorbars; data[i] is the data range of
+    """Run apply_static_colorbar_ranges on fake colorbars; data[i] is the data range of
     colorbar i + 1 (None: not found). Returns the resulting range of each colorbar."""
     luts = luts or [_FakeLut() for _ in data]
-    colorbars = [{"lut": lut, "array_name": f"a{i + 1}", "field_assoc": "POINTS", "data": r}
-                 for i, (lut, r) in enumerate(zip(luts, data))]
-    monkeypatch.setattr(pvrender, "_get_global_data_range", lambda cb, views: cb["data"])
+    colorbars = {n: pvrender.Colorbar(lut, f"a{n}", "POINTS", r)
+                 for n, (lut, r) in enumerate(zip(luts, data), 1)}
+    monkeypatch.setattr(pvrender, "colorbar_range", lambda cb: cb.sources)
     args = pvrender.parse_args(["x.pvsm", *flags])
     pvrender.validate_colorbar_args(args, len(colorbars))
-    pvrender.apply_static_colorbar_limits(args, colorbars, [])
+    pvrender.apply_static_colorbar_ranges(args, colorbars)
     return [lut.range for lut in luts]
 
 
@@ -381,7 +475,7 @@ _EXAMPLE = [(-10.0, 10.0), (-25.0, 35.0)]
 def test_cb_share_parsed_as_groups():
     args = pvrender.parse_args(["x.pvsm", "--cb-share", "1", "2", "--cb-share", "3", "4", "5"])
     assert args.cb_share == [[1, 2], [3, 4, 5]]
-    assert pvrender.parse_args(["x.pvsm"]).cb_share is None
+    assert pvrender.parse_args(["x.pvsm"]).cb_share == []
 
 
 def test_cb_share_issue_example(monkeypatch, capsys):
@@ -907,8 +1001,6 @@ class TestIntegration:
 
     # -- palette aliases --
 
-    # -- palette aliases --
-
     @pytest.mark.parametrize("alias", ["white", "black"])
     def test_palette_alias(self, alias, outdir):
         out = os.path.join(outdir, "out")
@@ -1120,7 +1212,7 @@ class TestApplySym:
 ])
 def test_shown_component(mode, component, n_components, expected):
     lut = SimpleNamespace(VectorMode=mode, VectorComponent=component)
-    assert pvrender._shown_component(lut, n_components, SimpleNamespace(), "POINTS") == expected
+    assert pvrender.shown_component(lut, n_components, SimpleNamespace(), "POINTS") == expected
 
 
 @pytest.mark.parametrize("field_assoc, representation, interpolate, categories, expected", [
@@ -1140,7 +1232,7 @@ def test_shown_component_missing_in_array(field_assoc, representation, interpola
                           InterpretValuesAsCategories=categories)
     rep = SimpleNamespace(InterpolateScalarsBeforeMapping=interpolate,
                           Representation=representation)
-    assert pvrender._shown_component(lut, 2, rep, field_assoc) == expected
+    assert pvrender.shown_component(lut, 2, rep, field_assoc) == expected
 
 
 # ----------------------------------------------------------------
@@ -1554,7 +1646,7 @@ class TestDataPaths:
         assert "Traceback" not in r.stderr
 
     def test_keep_path_unused_reader_ok(self, outdir):
-        # Review Focus 5: view 1 (XY chart of PlotOverLine) is fed only by the PVD, so the
+        # View 1 (XY chart of PlotOverLine) is fed only by the PVD, so the
         # CSV reader exists but is unused; naming it in --keep-path is accepted silently.
         out = os.path.join(outdir, "out")
         r = _run("--view", "1", "--keep-path", "probe_points.csv", "--si", "--size", "320",
@@ -1630,7 +1722,7 @@ class TestDataPaths:
         assert "probe_points.csv" in r.stdout
 
     def test_static_state_renders(self, outdir, fixtures):
-        # Review Focus 3: a static data set (no time steps) renders an image and an
+        # A static data set (no time steps) renders an image and an
         # animation, and --cb-data-range-all works on it.
         out = os.path.join(outdir, "out")
         r, rep = _inspect("--si", "--sa", "--animation-format", "png",
@@ -1681,10 +1773,8 @@ class TestSequenceScene:
         assert pngs == [f"out.{i:04d}.png" for i in range(5)]
 
     def test_sequence_frame_window_inner(self, outdir, fixtures):
-        # The window is accepted and passed to SaveAnimation. ParaView 6.1 itself writes
-        # one frame fewer for a 'Sequence' window that starts after frame 0 (it skips
-        # frame start + 1; pvrender before this branch did the same), so only the file
-        # names are checked: they start at the window start and stay inside the window.
+        # ParaView 6.1 skips frame start + 1 of a 'Sequence' window that starts after frame
+        # 0, so only the file names are checked, not how many there are.
         r, pngs = self._sa(outdir, fixtures, "--frame-start", "2", "--frame-end", "5")
         assert r.returncode == 0, r.stderr
         assert pngs and pngs[0] == "out.0002.png", pngs
@@ -1693,23 +1783,61 @@ class TestSequenceScene:
 
 @pytestmark_pvbatch
 @pytest.mark.integration
-def test_colorbar_text_matches_saved_frame(outdir, fixtures):
+@pytest.mark.parametrize("outputs", [["SaveExtracts"], ["SaveAnimation", "SaveExtracts"]])
+def test_colorbar_text_and_range_match_saved_frame(outdir, fixtures, outputs):
     # The clamp ranges are computed first, which leaves the last frame's data for the first
-    r, rep = _inspect("--sa", "--animation-format", "png", "--se", "--view", "3",
+    flags = {"SaveAnimation": ["--sa", "--animation-format", "png"], "SaveExtracts": ["--se"]}
+    r, rep = _inspect(*[flag for action in outputs for flag in flags[action]], "--view", "3",
                       "--size", "320", "--frame-start", "9", "--frame-end", "11",
                       "--cb-data-range-clamp", "1", outname=os.path.join(outdir, "out"),
                       state=os.path.join(fixtures, "image_extractor_state.pvsm"))
     assert r.returncode == 0, r.stderr
     assert "Traceback" not in r.stderr   # an animation cue that fails keeps exit code 0
     assert len(os.listdir(os.path.join(outdir, "out_extracts"))) == 3
-    for action in ("SaveAnimation", "SaveExtracts"):
+    for action in outputs:
         # The last render at a time is the saved one
-        drawn = {t: [lo, hi] for t, lo, hi in rep["drawn_data_ranges"][action]}
-        # The data in radial_wave_0_9.vtp to radial_wave_0_11.vtp
-        assert [drawn[t] for t in (4.5, 5, 5.5)] == [
-            pytest.approx([-0.998193, 0.965543], abs=1e-5),
-            pytest.approx([-0.999764, 0.999912], abs=1e-5),
-            pytest.approx([-0.963305, 0.998205], abs=1e-5)], action
+        drawn = {colorbar["time"]: colorbar for colorbar in rep["drawn_colorbars"][action]}
+        for key in ("text", "range"):
+            # The data in radial_wave_0_9.vtp to radial_wave_0_11.vtp
+            assert [drawn[t][key] for t in (4.5, 5, 5.5)] == [
+                pytest.approx([-0.998193, 0.965543], abs=1e-5),
+                pytest.approx([-0.999764, 0.999912], abs=1e-5),
+                pytest.approx([-0.963305, 0.998205], abs=1e-5)], (action, key)
+
+
+@pytestmark_pvbatch
+@pytest.mark.integration
+class TestStandalone:
+    """A renamed copy of the script, called from another folder."""
+
+    def _run(self, outdir, state, *extra):
+        tool = os.path.join(outdir, "render tool.py")
+        shutil.copy(SCRIPT, tool)
+        return subprocess.run(["pvbatch", tool, state, "--size", "160", *extra],
+                              capture_output=True, text=True, cwd=outdir, timeout=600)
+
+    def test_animation_with_per_frame_range(self, outdir, fixtures):
+        r = self._run(outdir, os.path.join(fixtures, "component_state.pvsm"), "--sa",
+                      "--animation-format", "png", "--cb-data-range-clamp", "1", "-o", "sub/out")
+        assert r.returncode == 0, r.stderr
+        assert "Traceback" not in r.stderr   # an animation cue that fails keeps exit code 0
+        assert len(os.listdir(os.path.join(outdir, "sub"))) == 3
+
+    def test_missing_state_file_fails(self, outdir):
+        r = self._run(outdir, "nope.pvsm")
+        assert r.returncode != 0
+        assert "error: state file not found" in r.stderr and "Traceback" not in r.stderr
+
+    def test_save_state_keeps_input_file(self, outdir, fixtures):
+        state = os.path.join(outdir, "scene.pvsm")
+        shutil.copy(os.path.join(fixtures, "static_state.pvsm"), state)
+        with open(state, "rb") as f:
+            before = f.read()
+        r = self._run(outdir, "scene.pvsm", "--ss", "-o", "scene")
+        assert r.returncode == 0, r.stderr
+        assert "Skipped saving state" in r.stdout
+        with open(state, "rb") as f:
+            assert f.read() == before
 
 
 @pytestmark_pvbatch
@@ -1759,7 +1887,7 @@ class TestInterpInterval:
     """--interp-interval on states with Temporal Interpolators."""
 
     def _args(self, fixtures, name="interp_state.pvsm"):
-        # R2: probe_points.csv lives in test/data, outside the adaptive data dir.
+        # probe_points.csv lives in test/data, outside the adaptive data dir.
         return dict(state=os.path.join(fixtures, name),
                     datadir=os.path.join(fixtures, "data_adaptive"))
 
@@ -1871,7 +1999,7 @@ class TestFitCameraIntegration:
         assert abs(img["parallel_scale"] - ani["parallel_scale"]) < 1e-9
 
     def test_fit_static_state(self, outdir, fixtures):
-        # Review Focus 3: static data set (no time steps).
+        # Static data set (no time steps).
         out = os.path.join(outdir, "out")
         r, rep = _inspect("--fit-camera", "fit", "--si", "--size", "320", outname=out,
                           state=os.path.join(fixtures, "static_state.pvsm"), datadir=None)
@@ -1899,7 +2027,7 @@ class TestFitCameraIntegration:
         assert self._dist(cam) == pytest.approx(self._dist(default))
 
     def test_fit_scaled_rep_warns(self, outdir, fixtures):
-        # Review Focus 1: the representation's Scale is [2, 1, 1]; the fit uses the data
+        # The representation's Scale is [2, 1, 1]; the fit uses the data
         # bounds, so it warns (naming the representation's source) but still runs.
         r, _ = _inspect("--fit-camera", "fit", "--size", "320",
                         outname=os.path.join(outdir, "out"),
@@ -2033,7 +2161,7 @@ def test_normalize_axis():
     assert pvrender.normalize_axis("right") == "Right"
     assert pvrender.normalize_axis("TOP") == "Top"
     assert pvrender.normalize_axis("bottom") == "Bottom"
-    with pytest.raises(SystemExit):
+    with pytest.raises(argparse.ArgumentTypeError):
         pvrender.normalize_axis("z")
 
 
@@ -2116,7 +2244,7 @@ def test_normalize_title():
     assert pvrender.normalize_title(" A ") == " A "
     assert pvrender.normalize_title("Run A") == "Run A"
     args = _plot_args("--plot-title", "1", " ", "--plot-axis-title", "1", "y", "  ")
-    assert pvrender.build_chart_titles(args) == {1: ""}
+    assert args.plot_title == [(1, "")]
     assert pvrender.build_plot_specs(args, 1)[(1, "Left")]["title"] == ""
 
 
@@ -2229,24 +2357,18 @@ def test_grow_entries():
 
 
 def test_axis_series():
-    # Review Focus 2: series on the right axis belong to Right only, not to y/Left.
+    # Series on the right axis belong to Right only, not to y/Left.
     visible, corners = ["a", "b"], ["b", "1"]
     assert pvrender.axis_series(visible, corners, "Left") == ["a"]
     assert pvrender.axis_series(visible, corners, "Right") == ["b"]
-    assert pvrender.axis_series(visible, corners, "Bottom") == []
+    assert pvrender.axis_series(visible, corners, "Bottom") == ["a", "b"]
     assert pvrender.axis_series(visible, corners, "Top") == []
     # corner 3 (top-left) plots on the left axis, corner 2 (top-right) on the right axis
     assert pvrender.axis_series(["a", "b", "c"], ["a", "3", "b", "2"], "Left") == ["a", "c"]
     assert pvrender.axis_series(["a", "b", "c"], ["a", "3", "b", "2"], "Right") == ["b"]
-
-
-def test_x_axis_has_series():
-    # The X array of a series on corner 0/1 is on the bottom axis, on corner 2/3 on the top.
-    assert pvrender.x_axis_has_series(["a"], [], "Bottom") is True
-    assert pvrender.x_axis_has_series(["a"], [], "Top") is False
-    assert pvrender.x_axis_has_series(["a"], ["a", "2"], "Top") is True
-    assert pvrender.x_axis_has_series(["a"], ["a", "2"], "Bottom") is False
-    assert pvrender.x_axis_has_series([], [], "Bottom") is False
+    # corners 0 and 1 plot on the bottom axis, corners 2 and 3 on the top axis
+    assert pvrender.axis_series(["a", "b", "c"], ["a", "3", "b", "2"], "Bottom") == ["c"]
+    assert pvrender.axis_series(["a", "b", "c"], ["a", "3", "b", "2"], "Top") == ["a", "b"]
 
 
 def test_split_series_name():
@@ -2280,12 +2402,12 @@ def test_split_block_suffix():
 
 
 def test_finish_plot_range():
-    finish = pvrender._finish_plot_range
+    finish = pvrender.finish_plot_range
     r, note = finish(-1, 3, False, False)
     assert r == pytest.approx((-1.2, 3.2)) and note is None
     r, note = finish(-1, 3, True, False)  # sym first, then the margin
     assert r == pytest.approx((-3.3, 3.3)) and note is None
-    # Ruling R4: on a log axis a lower bound <= 0 is clipped to hi / 1000
+    # On a log axis a lower bound <= 0 is clipped to hi / 1000
     r, note = finish(-1, 100, False, True)
     assert note == "clipped"
     assert r == pytest.approx(pvrender.pad_range(0.1, 100, log=True))
@@ -2385,7 +2507,7 @@ class TestPlotRanges:
         assert bottom["range"] == pytest.approx([-0.55, 0.55], abs=1e-6)
 
     def test_plot_right_axis_separate(self, outdir, fixtures):
-        # Review Focus 2: arc_length is on the right axis; y/Left uses z-Displacement only.
+        # arc_length is on the right axis; y/Left uses z-Displacement only.
         r, rep = _inspect("--plot-data-range-all", "1", "y", "--plot-data-range-all", "1", "right",
                           "--size", "320", outname=os.path.join(outdir, "o"),
                           state=_right_axis_state(fixtures), datadir=None)
@@ -2471,9 +2593,7 @@ class TestChartsDrawSavedSeries:
     chart actually plots)."""
 
     def test_quartile_chart_draws_saved_series(self, outdir):
-        # Plot Data Over Time: 'z-Displacement [m] (id=0)' is visible in the state, but the
-        # saved block selection (/Root/id0), restored by ParaView once the data is read,
-        # never reached the VTK chart before the image was rendered: an empty chart.
+        # Plot Data Over Time shows 'z-Displacement [m] (id=0)' of the selected block /Root/id0
         r, rep = _inspect("--si", "--time", "1", "--size", "320",
                           outname=os.path.join(outdir, "o"))
         assert r.returncode == 0, r.stderr

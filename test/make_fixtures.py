@@ -328,13 +328,16 @@ def make_blocks_chart_state(out_dir):
     over_time = PlotDataOverTime(registrationName="PlotDataOverTime1", Input=two)
     over_time.OnlyReportSelectionStatistics = 0
 
-    for hint, selectors, visible in (
-            (1, ["/Root/id0", "/Root/id1"], [f"{ARRAY} (id=0)", f"{ARRAY} (stats)"]),
-            (2, ["/Root/id0"], [f"{ARRAY} (id=0)", f"{ARRAY} (id=1)"])):
+    for hint, blocks, visible in (
+            (1, [0, 1], [f"{ARRAY} (id=0)", f"{ARRAY} (stats)"]),
+            (2, [0], [f"{ARRAY} (id=0)", f"{ARRAY} (id=1)"])):
         view = CreateView("QuartileChartView")
         AssignViewToLayout(view=view, layout=layout, hint=hint)
         rep = Show(over_time, view)
-        rep.BlockSelectors = selectors
+        if 'BlockSelectors' in rep.ListProperties():
+            rep.BlockSelectors = [f"/Root/id{i}" for i in blocks]
+        else:   # ParaView 6.0: composite indices, the root is 0
+            rep.CompositeDataSetIndex = [i + 1 for i in blocks]
         rep.SeriesVisibility = visible
     SaveState(os.path.join(out_dir, "blocks_chart_state.pvsm"))
     save_python_state(out_dir, "blocks_chart_state.py")

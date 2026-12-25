@@ -37,13 +37,12 @@ without modifying files manually or writing Python code.
 `pvrender.py` requires no setup. It is a standalone Python script to translate
 command line options to ParaView's Python API when executed with `pvpython` or `pvbatch`.
 
-Requires ParaView 6.1 or newer (tested with 6.1.0). Only a standard ParaView installation is required. `pvpython` and `pvbatch`
+Requires ParaView 6.0 or newer. Only a standard ParaView installation is required. `pvpython` and `pvbatch`
 can be found in the `path/to/ParaView-x.x.x/bin` directory. You can add them to your
 `PATH` environment variable for convenient command line access.
 
-The ParaView compatibility pin (6.1) is intentional and is not bumped per release.
-Older versions trigger a warning at startup, and newer versions run under the 6.1
-compatibility layer.
+Older versions trigger a warning at startup. `pvrender.py` sets no ParaView compatibility version. A
+compatibility version set by a Python script applies while the script runs.
 
 ## Usage
 
@@ -306,7 +305,7 @@ Arrays with the same name can have several colorbars. An array shown with a sepa
 | `--cb-sym N [N …]` | After any `--cb-data-range-*` mode: symmetrize to `[-A, +A]` where `A = max(\|min\|, \|max\|)` |
 | `--cb-share N N [N …]` | One common range for these colorbars: the union of their `--cb-data-range-all` ranges. Repeatable for several groups. See [Common range](#common-range---cb-share) |
 | `--list-colormaps` | Print a sorted, numbered list of all available colormap preset names (for use with `--cb-colormap`), then continue |
-| `--cb-colormap N COLORMAP` | Set colorbar N's colormap to a ParaView preset name (case-insensitive). Repeatable. |
+| `--cb-colormap N COLORMAP` | Set colorbar N's colormap to a ParaView preset name (case-insensitive). The ending ` (matplotlib)` of some presets in ParaView 6.0 is optional. Repeatable. |
 | `--cb-discretize N STEPS` | Divide colorbar N's colormap into STEPS uniform color bands (integer ≥ 2). Repeatable. |
 | `--cb-title N TEXT` | Set colorbar N's title. Repeatable. Pass `" "` (a single space) to clear it; `""` also works on shells that can pass it, but not through pvbatch on Windows |
 
@@ -474,7 +473,7 @@ The tests run with `pytest` and need `pvbatch` on the `PATH` for the integration
 
 Pull requests to fix bugs or improve functionality are welcome!
 
-Tested with ParaView 6.1.0.
+Tested with ParaView 6.0.1 and 6.2.0.
 
 ---
 

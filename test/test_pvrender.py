@@ -52,13 +52,17 @@ from pvrender import estimate_mp4_bitrate, parse_filenames, apply_sym, fit_to_bo
 # Integration test helpers
 # ----------------------------------------------------------------
 
-def _pvbatch_available():
+def _pvbatch_version():
+    """The (major, minor) version of pvbatch, or None if it is not available."""
     try:
-        return subprocess.run(
-            ["pvbatch", "--version"], capture_output=True, timeout=600
-        ).returncode == 0
+        r = subprocess.run(["pvbatch", "--version"], capture_output=True, text=True, timeout=600)
     except FileNotFoundError:
-        return False
+        return None
+    version = re.search(r"paraview version (\d+)\.(\d+)", r.stdout + r.stderr)
+    return tuple(map(int, version.groups())) if version else None
+
+
+PVBATCH_VERSION = _pvbatch_version()
 
 
 def _run(*extra_args, outname):
@@ -420,7 +424,7 @@ def test_sequence_frame_times():
 
 def test_version_warning():
     assert isinstance(pvrender.paraview_version_warning((5, 13)), str)
-    assert pvrender.paraview_version_warning((6, 1)) is None
+    assert pvrender.paraview_version_warning((6, 0)) is None
     assert pvrender.paraview_version_warning((7, 0)) is None
 
 
@@ -875,7 +879,7 @@ class TestFitCamera:
 # ----------------------------------------------------------------
 
 pytestmark_pvbatch = pytest.mark.skipif(
-    not _pvbatch_available(),
+    PVBATCH_VERSION is None,
     reason="pvbatch not available",
 )
 
@@ -890,6 +894,7 @@ class TestIntegration:
         out = os.path.join(outdir, "out")
         r = _run("--si", "--time", "1", "--size", str(TEST_WIDTH), outname=out)
         assert r.returncode == 0, r.stderr
+        assert "ompatibility version" not in r.stdout + r.stderr   # a warning of ParaView
         assert os.path.isfile(out + ".png")
 
     def test_save_image_jpg(self, outdir):
@@ -1283,9 +1288,10 @@ class TestColorbars:
         assert r.returncode == 0, r.stderr
         assert os.path.isfile(out + ".png")
 
-    def test_cb_discretize_with_colormap(self, outdir):
+    @pytest.mark.parametrize("name", ["Viridis", "viridis (matplotlib)"])
+    def test_cb_discretize_with_colormap(self, outdir, name):
         out = os.path.join(outdir, "out")
-        r = _run("--cb-colormap", "1", "Viridis", "--cb-discretize", "1", "8",
+        r = _run("--cb-colormap", "1", name, "--cb-discretize", "1", "8",
                  "--si", "--time", "1", "--size", str(TEST_WIDTH), outname=out)
         assert r.returncode == 0, r.stderr
         assert os.path.isfile(out + ".png")
@@ -1492,12 +1498,15 @@ class TestColorbarComponentRange:
                           "--animation-format", "png", "--cb-data-range-clamp", "1")
         assert got == pytest.approx([-5, 2])
 
+    # LoadState of ParaView 6.0 crashes if a color map selects a component that the array lacks
+    crashes_6_0 = pytest.mark.skipif(PVBATCH_VERSION == (6, 0), reason="ParaView 6.0 crashes")
+
     @pytest.mark.parametrize("state, expected", [
-        ("scalar_component_state.pvsm", [-8, 6]),
+        pytest.param("scalar_component_state.pvsm", [-8, 6], marks=crashes_6_0),
         ("magnitude_state.pvsm", [math.sqrt(20001), math.sqrt(20025)]),
         # component 2 of a 2-component array is drawn by the magnitude or by component 1
-        ("missing_component_state.pvsm", [100, math.sqrt(10049)]),
-        ("missing_component_direct_state.pvsm", [-7, 4]),
+        pytest.param("missing_component_state.pvsm", [100, math.sqrt(10049)], marks=crashes_6_0),
+        pytest.param("missing_component_direct_state.pvsm", [-7, 4], marks=crashes_6_0),
     ])
     def test_without_the_selected_component(self, outdir, fixtures, state, expected):
         got = self._range(outdir, fixtures, state, "--si", "--cb-data-range-all", "1")
@@ -2401,6 +2410,19 @@ def test_split_block_suffix():
     assert split("U_X") == ("U_X", None)
 
 
+@pytest.mark.parametrize("properties, expected", [
+    ({"BlockSelectors": ["/Root/id0"]}, ["/Root/id0"]),
+    ({"BlockSelectors": []}, []),
+    ({"CompositeDataSetIndex": [1, 3]}, ["//*[@cid='1']", "//*[@cid='3']"]),   # ParaView 6.0
+    ({"CompositeDataSetIndex": 2}, ["//*[@cid='2']"]),   # a single value, e.g. of histograms
+    ({}, []),
+])
+def test_block_selectors(properties, expected):
+    rep = SimpleNamespace(ListProperties=lambda: list(properties),
+                          GetPropertyValue=properties.__getitem__)
+    assert pvrender.block_selectors(rep) == expected
+
+
 def test_finish_plot_range():
     finish = pvrender.finish_plot_range
     r, note = finish(-1, 3, False, False)
@@ -2755,6 +2777,20 @@ class TestPythonState:
                         state=self._moved_state(outdir, fixtures), datadir=None)
         assert r.returncode != 0
         assert "error:" in r.stderr and "--datadir" in r.stderr
+
+    def test_script_without_compatibility_version(self, outdir):
+        # Runs with the defaults of the installed version, as in pvpython
+        script = os.path.join(outdir, "scene.py")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write("""import paraview
+from paraview.simple import *
+print("compatibility:", paraview.compatibility.major, paraview.compatibility.minor)
+Show(Sphere(), CreateRenderView())
+""")
+        r, _ = _inspect("--list-readers", outname=os.path.join(outdir, "out"), state=script,
+                        datadir=None)
+        assert r.returncode == 0, r.stderr
+        assert "compatibility: None None" in r.stdout
 
     def test_handwritten_script(self, outdir):
         # No layout, no camera, an old compatibility version, own output and exit

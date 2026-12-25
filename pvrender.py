@@ -2,7 +2,7 @@ r"""
 pvrender.py - render ParaView state files from the command line
 
 Loads a ParaView state file (.pvsm) or a ParaView Python script (.py), optionally with other data
-files, and saves screenshots, animations, extracts or a new state file. Requires only ParaView 6.1
+files, and saves screenshots, animations, extracts or a new state file. Requires only ParaView 6.0
 or newer. `python pvrender.py --help` prints this manual.
 
 USAGE
@@ -123,7 +123,8 @@ Colorbars (N: index from --list-colorbars)
                                A = max(|min|, |max|).
     --cb-share N N ...         Set these colorbars to the union of their --cb-data-range-all
                                ranges. Repeatable.
-    --cb-colormap N NAME       Colormap preset, case-insensitive. Repeatable.
+    --cb-colormap N NAME       Colormap preset, case-insensitive. The ending " (matplotlib)" of
+                               some presets in ParaView 6.0 is optional. Repeatable.
     --cb-discretize N STEPS    Divide the colormap into STEPS >= 2 uniform bands. Repeatable.
     --cb-title N TEXT          Title; " " clears it. Repeatable.
     --list-colorbars           Print the colorbars: index, array, association, current range.
@@ -379,9 +380,6 @@ try:
 except ImportError:
     paraview = None
 else:
-    paraview.compatibility.major = 6
-    paraview.compatibility.minor = 1
-
     from paraview import servermanager
     from paraview.simple import (
         AssignViewToLayout, GetAnimationScene, GetLayout, GetLayouts, GetParaViewVersion,
@@ -604,9 +602,9 @@ def refresh_chart_representations(views, t):
 # ----------------------------------------------------------------
 
 def paraview_version_warning(version):
-    """A warning message if version (major, minor) is older than 6.1, else None."""
-    if tuple(version) < (6, 1):
-        return (f"ParaView {version[0]}.{version[1]} detected; pvrender targets ParaView 6.1 "
+    """A warning message if version (major, minor) is older than 6.0, else None."""
+    if tuple(version) < (6, 0):
+        return (f"ParaView {version[0]}.{version[1]} detected; pvrender requires ParaView 6.0 "
                 f"or newer and may not work correctly")
     return None
 
@@ -1056,6 +1054,12 @@ def colormap_names():
     return [presets.GetPresetName(i) for i in range(presets.GetNumberOfPresets())]
 
 
+def colormap_key(name):
+    """The key by which --cb-colormap finds a preset. Some names end with ' (matplotlib)' in
+    ParaView 6.0, but not in later versions."""
+    return name.lower().removesuffix(' (matplotlib)')
+
+
 def print_colormaps():
     """Print the sorted preset names in up to three columns (--list-colormaps)."""
     names = sorted(colormap_names())
@@ -1114,12 +1118,12 @@ def validate_colorbar_args(args, n_colorbars):
 
 def apply_colorbar_appearance(args, colorbars, views):
     """Apply --cb-colormap, --cb-discretize and --cb-title."""
-    presets = {name.lower(): name for name in colormap_names()} if args.cb_colormap else {}
+    presets = {colormap_key(name): name for name in colormap_names()} if args.cb_colormap else {}
     for n, name in args.cb_colormap:
-        if name.lower() not in presets:
+        if colormap_key(name) not in presets:
             raise SystemExit(f"error: --cb-colormap: unknown colormap preset '{name}' "
                              f"(see --list-colormaps)")
-        colorbars[n].lut.ApplyPreset(presets[name.lower()], True)   # True: keep the range
+        colorbars[n].lut.ApplyPreset(presets[colormap_key(name)], True)   # True: keep the range
 
     for n, steps in args.cb_discretize:
         colorbars[n].lut.Discretize = 1
@@ -1533,6 +1537,19 @@ def subset_info(source, port, selector, assembly='Hierarchy'):
         return None
 
 
+def block_selectors(rep):
+    """The selectors of the blocks a chart representation shows, [] for all blocks. ParaView 6.0
+    stores composite indices instead of selectors."""
+    props = rep.ListProperties()
+    if 'BlockSelectors' in props:
+        return [str(s) for s in rep.GetPropertyValue('BlockSelectors')]
+    if 'CompositeDataSetIndex' in props:
+        indices = rep.GetPropertyValue('CompositeDataSetIndex')
+        indices = [indices] if isinstance(indices, int) else indices
+        return [f"//*[@cid='{i}']" for i in indices]
+    return []
+
+
 def chart_blocks(rep, source, port):
     """The data a chart representation shows, as (infos, labels):
         infos  - the data informations of the selected blocks, or of the whole output
@@ -1541,8 +1558,7 @@ def chart_blocks(rep, source, port):
     full = source.GetDataInformation(port).DataInformation
     if not full.IsCompositeDataSet():
         return [full], None
-    has_selectors = 'BlockSelectors' in rep.ListProperties()
-    selectors = [str(s) for s in rep.BlockSelectors] if has_selectors else []
+    selectors = block_selectors(rep)
     assembly = property_text(rep, 'Assembly') or 'Hierarchy'
     infos = [subset_info(source, port, s, assembly) for s in selectors]
     infos = [info for info in infos if info] or [full]

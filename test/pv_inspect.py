@@ -7,8 +7,8 @@ Run under pvbatch:
 
 Runs pvrender.main() with the given arguments, then writes a JSON report of
 the resulting ParaView state (time, layout size, colorbars, plots, cameras,
-temporal interpolators, font sizes) to REPORT_JSON. The report is only written when
-main() returns normally.
+temporal interpolators, font sizes, colorbar texts drawn in saved frames) to
+REPORT_JSON. The report is only written when main() returns normally.
 """
 
 import json
@@ -20,7 +20,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 import pvrender
-from paraview.simple import (GetAnimationScene, GetLayouts, GetSources,
+from paraview.simple import (GetAnimationScene, GetLayouts, GetRenderViews, GetSources,
                              GetViewsInLayout)
 
 _AXES = ("Bottom", "Left", "Right", "Top")
@@ -151,8 +151,35 @@ def _font_report(views):
     return out
 
 
+def _record_drawn_data_ranges(action):
+    """Wrap pvrender's function action (SaveAnimation or SaveExtracts). Returns a list that
+    gets [time, min, max] of every colorbar's Min/Max text at every render during action:
+    the text in the saved frames, which can be wrong although it is right after the run."""
+    save, drawn = getattr(pvrender, action), []
+
+    def recording_save(*args, **kwargs):
+        time_keeper, observers = GetAnimationScene().TimeKeeper, []
+        for view in GetRenderViews():
+            window = view.GetRenderWindow()
+            for rep in view.Representations:
+                if rep.GetXMLName() == "ScalarBarWidgetRepresentation":
+                    actor = rep.GetClientSideObject().GetRepresentation().GetScalarBarActor()
+                    observers.append((window, window.AddObserver(
+                        "EndEvent", lambda *_, actor=actor: drawn.append(
+                            [time_keeper.Time, actor.GetDataRangeMin(),
+                             actor.GetDataRangeMax()]))))
+        save(*args, **kwargs)
+        for window, tag in observers:
+            window.RemoveObserver(tag)
+
+    setattr(pvrender, action, recording_save)
+    return drawn
+
+
 def main():
     report_path, pv_args = sys.argv[1], sys.argv[2:]
+    drawn_data_ranges = {action: _record_drawn_data_ranges(action)
+                         for action in ("SaveAnimation", "SaveExtracts")}
     pvrender.main(pv_args)
 
     scene = GetAnimationScene()
@@ -173,6 +200,7 @@ def main():
         "cameras": _camera_report(views),
         "fonts": _font_report(views),
         "interpolators": interpolators,
+        "drawn_data_ranges": drawn_data_ranges,
     }
     with open(report_path, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2)

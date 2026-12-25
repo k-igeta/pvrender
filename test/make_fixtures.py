@@ -63,6 +63,7 @@ OUT_DIR is deleted and recreated. Everything is generated with paraview.simple
   radial_wave_state.py, blocks_chart_state.py, programmable_state.py  the states of the
                        same name as ParaView exports them to Python; the first is the repo's
                        test/radial_wave_state.pvsm with the data in test/data
+  image_extractor_state.pvsm  test/radial_wave_state.pvsm with a PNG extractor on its 3D view
 """
 
 import os
@@ -538,6 +539,9 @@ def main():
     LoadState(os.path.join(HERE, "radial_wave_state.pvsm"), data_directory=DATA)
     SetActiveSource(None)  # not one of the session before the reset
     save_python_state(out_dir, "radial_wave_state.py")
+    extractor = CreateExtractor("PNG", GetRenderViews()[0])
+    extractor.Writer.ImageResolution = [320, 240]
+    SaveState(os.path.join(out_dir, "image_extractor_state.pvsm"))
 
 
 main()

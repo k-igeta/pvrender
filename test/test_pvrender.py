@@ -137,6 +137,7 @@ def fixtures():
                  "magnitude_state.pvsm", "same_name_state.pvsm",
                  "shared_colorbar_state.pvsm", "programmable_state.pvsm",
                  "radial_wave_state.py", "blocks_chart_state.py", "programmable_state.py",
+                 "image_extractor_state.pvsm",
                  os.path.join("data_big", "radial_wave.pvd"),
                  os.path.join("data_small", "radial_wave.pvd")):
         assert os.path.isfile(os.path.join(d, name)), r.stdout + r.stderr
@@ -1688,6 +1689,27 @@ class TestSequenceScene:
         assert r.returncode == 0, r.stderr
         assert pngs and pngs[0] == "out.0002.png", pngs
         assert set(pngs) <= {f"out.{i:04d}.png" for i in range(2, 6)}, pngs
+
+
+@pytestmark_pvbatch
+@pytest.mark.integration
+def test_colorbar_text_matches_saved_frame(outdir, fixtures):
+    # The clamp ranges are computed first, which leaves the last frame's data for the first
+    r, rep = _inspect("--sa", "--animation-format", "png", "--se", "--view", "3",
+                      "--size", "320", "--frame-start", "9", "--frame-end", "11",
+                      "--cb-data-range-clamp", "1", outname=os.path.join(outdir, "out"),
+                      state=os.path.join(fixtures, "image_extractor_state.pvsm"))
+    assert r.returncode == 0, r.stderr
+    assert "Traceback" not in r.stderr   # an animation cue that fails keeps exit code 0
+    assert len(os.listdir(os.path.join(outdir, "out_extracts"))) == 3
+    for action in ("SaveAnimation", "SaveExtracts"):
+        # The last render at a time is the saved one
+        drawn = {t: [lo, hi] for t, lo, hi in rep["drawn_data_ranges"][action]}
+        # The data in radial_wave_0_9.vtp to radial_wave_0_11.vtp
+        assert [drawn[t] for t in (4.5, 5, 5.5)] == [
+            pytest.approx([-0.998193, 0.965543], abs=1e-5),
+            pytest.approx([-0.999764, 0.999912], abs=1e-5),
+            pytest.approx([-0.963305, 0.998205], abs=1e-5)], action
 
 
 @pytestmark_pvbatch

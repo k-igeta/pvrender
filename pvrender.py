@@ -636,7 +636,9 @@ def refresh_chart_representations(views, t):
 
 def update_colorbar_data_ranges(views, t):
     """Update the Min/Max text of the colorbars in views to the data at time t. ParaView takes
-    it from the data before a render, so it can show the values of another time step."""
+    it from the data before a render, so it can show the values of another time step (its
+    vtkSMPVRepresentationProxy::ViewUpdated sets the text before it drops the old data
+    information; seen in 6.2.0)."""
     for view in views:
         for rep in view.Representations:
             if _rep_is_drawn(rep) and hasattr(rep.SMProxy, 'UpdateScalarBarRange'):
@@ -1439,6 +1441,33 @@ def end_cue(self):
     cue.Script = cue_script
     animation_scene.Cues.append(cue)
     return cue
+
+
+def add_data_range_cue(views, animation_scene):
+    """Register a PythonAnimationCue that calls update_colorbar_data_ranges on every tick, i.e.
+    before each saved frame, for the views with a visible colorbar that draws its data range.
+    Without such a view, nothing is registered."""
+    ids = [view.GetGlobalID() for view in views
+           if any(rep.GetXMLName() == 'ScalarBarWidgetRepresentation' and rep.Visibility
+                  and rep.DrawDataRange for rep in view.Representations)]
+    if not ids:
+        return
+    cue = PythonAnimationCue()
+    # This module is in sys.modules under its name (see run_as_module)
+    cue.Script = f"""\
+def start_cue(self):
+    pass
+
+def tick(self):
+    from paraview.simple import GetAnimationScene, GetRenderViews
+    from {__name__} import update_colorbar_data_ranges
+    views = [view for view in GetRenderViews() if view.GetGlobalID() in {ids}]
+    update_colorbar_data_ranges(views, GetAnimationScene().TimeKeeper.Time)
+
+def end_cue(self):
+    pass
+"""
+    animation_scene.Cues.append(cue)
 
 
 # ----------------------------------------------------------------
@@ -2801,6 +2830,9 @@ def main(argv=None):
                 apply_plot_axis_range(plots[n - 1], axis, lo, hi)
             if window_cameras is not None:
                 restore_cameras(window_cameras)
+
+    if args.save_animation or args.save_extracts:
+        add_data_range_cue(rendered_views, animation_scene)
 
     # Save animation
     if args.save_animation:

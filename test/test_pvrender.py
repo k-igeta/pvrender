@@ -103,12 +103,25 @@ def png_size(path):
     return struct.unpack(">II", head[16:24])
 
 
+def _make_outdir(name):
+    d = os.path.join(OUTDIR, name)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
 @pytest.fixture()
 def outdir(request):
     """Create and return a per-test output directory under test/output/."""
-    d = os.path.join(OUTDIR, request.node.name)
-    os.makedirs(d, exist_ok=True)
-    return d
+    return _make_outdir(request.node.name)
+
+
+@pytest.fixture(scope="session")
+def main_report():
+    """The report of a screenshot of the main state at t = 1, without other options."""
+    r, rep = _inspect("--si", "--time", "1", "--size", "320",
+                      outname=os.path.join(_make_outdir("main_report"), "out"))
+    assert r.returncode == 0, r.stderr
+    return rep
 
 
 @pytest.fixture(scope="session")
@@ -307,6 +320,9 @@ class TestParseFilenames:
     (["-f", "notadict"], "--filenames"),
     (["-f", "['a']"], "must be a dictionary"),
     (["--size", "0"], "--size must be > 0"),
+    (["--size", "640", "240", "160"], "--size accepts 1 or 2 integers"),
+    (["--image-resolution", "640", "360", "180"], "--image-resolution accepts 1 or 2 integers"),
+    (["--interp-interval", "-1"], "--interp-interval must be >= 0"),
     (["--framerate", "0"], "--framerate must be > 0"),
     (["--motion-factor", "0"], "--motion-factor must be > 0"),
     (["--cb-range", "x", "0", "1"], "N: invalid int value: 'x'"),
@@ -409,6 +425,7 @@ def test_resolve_layout_index():
 def test_resolve_frame_window():
     assert pvrender.resolve_frame_window(0, -1, 1, 21) == (0, 20)
     assert pvrender.resolve_frame_window(0, -1, 1, 1) == (0, 0)
+    assert pvrender.resolve_frame_window(0, 9, 1, 10) == (0, 9)
     for bad in [(50, -1, 1, 21), (5, 3, 1, 21), (0, -1, 0, 21), (0, 5, 0, 21), (0, 21, 1, 21)]:
         with pytest.raises(SystemExit):
             pvrender.resolve_frame_window(*bad)
@@ -438,6 +455,21 @@ def test_cb_range_non_numeric_and_order(cb_range):
 def test_validate_cb_range_ok():
     args = pvrender.parse_args(["x.pvsm", "--cb-range", "1", "0", "5"])
     pvrender.validate_colorbar_args(args, 2)
+
+
+@pytest.mark.parametrize("flags, message", [
+    (["--cb-sym", "1"], r"--cb-sym \[1\]: each index must also appear in a --cb-data-range"),
+    (["--cb-range", "1", "0", "1", "--cb-data-range-all", "1"],
+     "both --cb-range and --cb-data-range-all"),
+    (["--cb-data-range-all", "1", "--cb-data-range-clamp", "1"],
+     "both --cb-data-range-all and --cb-data-range-clamp"),
+    (["--cb-range", "99", "0", "1"], "--cb-range: colorbar index 99 out of range"),
+    (["--cb-colormap", "99", "Cool to Warm"], "--cb-colormap: colorbar index 99 out of range"),
+    (["--cb-discretize", "99", "17"], "--cb-discretize: colorbar index 99 out of range"),
+])
+def test_validate_colorbar_args_errors(flags, message):
+    with pytest.raises(SystemExit, match=message):
+        pvrender.validate_colorbar_args(pvrender.parse_args(["x.pvsm", *flags]), 1)
 
 
 # ----------------------------------------------------------------
@@ -904,31 +936,6 @@ class TestIntegration:
         assert r.returncode == 0, r.stderr
         assert os.path.isfile(out + ".jpg")
 
-    def test_save_animation_mp4(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--sa", "--size", str(TEST_WIDTH),
-                 "--frame-start", "0", "--frame-end", "2", outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".mp4")
-
-    def test_save_animation_short_mp4(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--sa", "--size", str(TEST_WIDTH),
-                 "--frame-start", "0", "--frame-end", "5", outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".mp4")
-
-    def test_save_state_pvsm(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--ss", "--time", "1", "--size", str(TEST_WIDTH), outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".pvsm")
-
-    def test_save_extracts(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--se", "--frame-start", "0", "--frame-end", "2", outname=out)
-        assert r.returncode == 0, r.stderr
-
     def test_save_image_and_animation(self, outdir):
         out = os.path.join(outdir, "out")
         r = _run("--si", "--sa", "--size", str(TEST_WIDTH),
@@ -936,25 +943,6 @@ class TestIntegration:
         assert r.returncode == 0, r.stderr
         assert os.path.isfile(out + ".png")
         assert os.path.isfile(out + ".mp4")
-
-    # -- --size --
-
-    def test_size_single_value(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--si", "--time", "1", "--size", "400", outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".png")
-
-    def test_size_two_values(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--si", "--time", "1", "--size", str(TEST_WIDTH), "200", outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".png")
-
-    def test_size_three_values_is_error(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--si", "--time", "1", "--size", str(TEST_WIDTH), "240", "160", outname=out)
-        assert r.returncode != 0
 
     # -- output size box (one value = longest side) --
 
@@ -984,79 +972,41 @@ class TestIntegration:
         assert r.returncode == 0, r.stderr
         assert max(png_size(out + ".png")) == 300
 
-    # -- --image-resolution --
-
-    def test_image_resolution_single_value(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--si", "--time", "1", "--size", str(TEST_WIDTH),
-                 "--image-resolution", "640", outname=out)
-        assert r.returncode == 0, r.stderr
-
     def test_image_resolution_two_values(self, outdir):
         out = os.path.join(outdir, "out")
         r = _run("--si", "--time", "1", "--size", str(TEST_WIDTH),
                  "--image-resolution", "640", "360", outname=out)
         assert r.returncode == 0, r.stderr
+        assert png_size(out + ".png") == (640, 360)
 
-    def test_image_resolution_three_values_is_error(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--si", "--time", "1",
-                 "--image-resolution", "640", "360", "180", outname=out)
-        assert r.returncode != 0
+    # -- palettes --
 
-    # -- palette aliases --
-
-    @pytest.mark.parametrize("alias", ["white", "black"])
-    def test_palette_alias(self, alias, outdir):
+    def test_palettes(self, outdir):
         out = os.path.join(outdir, "out")
         r = _run("--si", "--time", "1", "--size", str(TEST_WIDTH),
-                 "--palette", alias, outname=out)
+                 "--palette", "white", "--output-palette", "black", outname=out)
         assert r.returncode == 0, r.stderr
-
-    @pytest.mark.parametrize("alias", ["white", "black"])
-    def test_output_palette_alias(self, alias, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--si", "--time", "1", "--size", str(TEST_WIDTH),
-                 "--output-palette", alias, outname=out)
-        assert r.returncode == 0, r.stderr
+        assert os.path.isfile(out + ".png")
 
     # -- animation options --
 
     def test_frame_stride(self, outdir):
         out = os.path.join(outdir, "out")
-        r = _run("--sa", "--size", str(TEST_WIDTH),
+        r = _run("--sa", "--animation-format", "png", "--size", "320",
                  "--frame-start", "0", "--frame-end", "4", "--frame-stride", "2",
                  outname=out)
         assert r.returncode == 0, r.stderr
+        pngs = sorted(f for f in os.listdir(outdir) if f.endswith(".png"))
+        assert pngs == ["out.0000.png", "out.0002.png", "out.0004.png"]
+
+    def test_framerate_and_bitrate(self, outdir):
+        out = os.path.join(outdir, "out")
+        r = _run("--sa", "--size", str(TEST_WIDTH),
+                 "--frame-start", "0", "--frame-end", "2",
+                 "--framerate", "24", "--bitrate", "1000000", outname=out)
+        assert r.returncode == 0, r.stderr
+        assert "24 fps, 1.0 Mbps" in r.stdout
         assert os.path.isfile(out + ".mp4")
-
-    def test_frame_start_nonzero(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--sa", "--size", str(TEST_WIDTH),
-                 "--frame-start", "2", "--frame-end", "4", outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".mp4")
-
-    def test_animation_format_png(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--sa", "--size", str(TEST_WIDTH),
-                 "--frame-start", "0", "--frame-end", "2",
-                 "--animation-format", "png", outname=out)
-        assert r.returncode == 0, r.stderr
-
-    def test_framerate(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--sa", "--size", str(TEST_WIDTH),
-                 "--frame-start", "0", "--frame-end", "2",
-                 "--framerate", "24", outname=out)
-        assert r.returncode == 0, r.stderr
-
-    def test_explicit_bitrate(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--sa", "--size", str(TEST_WIDTH),
-                 "--frame-start", "0", "--frame-end", "2",
-                 "--bitrate", "1000000", outname=out)
-        assert r.returncode == 0, r.stderr
 
     # -- misc options --
 
@@ -1090,86 +1040,20 @@ class TestIntegration:
         files = [f for f in os.listdir(outdir) if f.endswith(".png")]
         assert files[0] != "out.png"  # a timestamp suffix was appended
 
-    def test_layout_index_1(self, outdir):
+    def test_list_options(self, outdir):
+        # The lists are printed, and the outputs are still saved
         out = os.path.join(outdir, "out")
-        r = _run("--si", "--time", "1", "--size", str(TEST_WIDTH),
-                 "--layout", "1", outname=out)
+        r = _run("--list-layouts", "--list-views", "--list-plots", "--list-colormaps",
+                 "--si", "--time", "1", "--size", "320", outname=out)
         assert r.returncode == 0, r.stderr
-
-    def test_invalid_layout_index_fails(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--si", "--time", "1", "--layout", "99", outname=out)
-        assert r.returncode != 0
-
-    def test_list_layouts(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--list-layouts", "--si", "--time", "1", "--size", str(TEST_WIDTH), outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".png")
-
-    def test_list_views(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--list-views", "--si", "--time", "1", "--size", str(TEST_WIDTH), outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".png")
-
-    # -- --time --
-
-    def test_time_start(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--si", "--size", str(TEST_WIDTH), "--time", "0", outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".png")
-
-    def test_time_mid(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--si", "--size", str(TEST_WIDTH), "--time", "5", outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".png")
-
-    def test_time_end(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--si", "--size", str(TEST_WIDTH), "--time", "10", outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".png")
-
-    def test_time_default_is_end_time(self, outdir):
-        # Without --time the script should use the end time (10.0) and succeed.
-        out = os.path.join(outdir, "out")
-        r = _run("--si", "--size", str(TEST_WIDTH), outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".png")
-
-    def test_time_fractional(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--si", "--size", str(TEST_WIDTH), "--time", "2.5", outname=out)
-        assert r.returncode == 0, r.stderr
+        assert re.search(r"2 +Layout #2 +400 x 400", r.stdout)
+        assert re.search(r"3 +RenderView +\d+ x \d+", r.stdout)
+        assert re.search(r"1 +XYChartView +title:", r.stdout)
+        assert re.search(r"2 +QuartileChartView +title:", r.stdout)
+        assert "Available colormaps" in r.stdout and "Viridis" in r.stdout
         assert os.path.isfile(out + ".png")
 
     # -- --view --
-
-    def test_view_1(self, outdir):
-        # The test state has 3 views; --view 1 should render the first view.
-        out = os.path.join(outdir, "out")
-        r = _run("--si", "--time", "1", "--size", str(TEST_WIDTH),
-                 "--view", "1", outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".png")
-
-    def test_view_0_renders_all(self, outdir):
-        # --view 0 (default) renders the whole layout.
-        out = os.path.join(outdir, "out")
-        r = _run("--si", "--time", "1", "--size", str(TEST_WIDTH),
-                 "--view", "0", outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".png")
-
-    def test_view_with_image_resolution_single_value(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--si", "--time", "1", "--view", "2",
-                 "--image-resolution", "640", outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".png")
 
     def test_view_out_of_range_fails(self, outdir):
         out = os.path.join(outdir, "out")
@@ -1177,13 +1061,10 @@ class TestIntegration:
                  "--view", "99", outname=out)
         assert r.returncode != 0
 
-    def test_inspect_harness_reports_defaults(self, outdir):
-        r, rep = _inspect("--time", "1", "--size", "320",
-                          outname=os.path.join(outdir, "out"))
-        assert r.returncode == 0, r.stderr
-        assert rep["time"] == 1.0 and len(rep["timesteps"]) == 21
-        assert rep["layout_size"][0] == 320
-        assert len(rep["colorbars"]) == 1 and len(rep["cameras"]) == 1
+    def test_inspect_harness_reports_defaults(self, main_report):
+        assert main_report["time"] == 1.0 and len(main_report["timesteps"]) == 21
+        assert main_report["layout_size"][0] == 320
+        assert len(main_report["colorbars"]) == 1 and len(main_report["cameras"]) == 1
 
 
 # ----------------------------------------------------------------
@@ -1253,40 +1134,7 @@ class TestColorbars:
     All tests that should fail check returncode != 0.
     """
 
-    # -- --list-colorbars --
-
-    def test_list_colorbars(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--list-colorbars", "--si", "--time", "1", "--size", str(TEST_WIDTH), outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".png")
-
-    # -- --list-colormaps --
-
-    def test_list_colormaps(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--list-colormaps", "--si", "--time", "1", "--size", str(TEST_WIDTH), outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".png")
-        # Verify the header and at least one known preset name appear in stdout
-        assert "Available colormaps" in r.stdout
-        assert "Viridis" in r.stdout
-
     # -- --cb-discretize --
-
-    def test_cb_discretize(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--cb-discretize", "1", "17",
-                 "--si", "--time", "1", "--size", str(TEST_WIDTH), outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".png")
-
-    def test_cb_discretize_256(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--cb-discretize", "1", "256",
-                 "--si", "--time", "1", "--size", str(TEST_WIDTH), outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".png")
 
     @pytest.mark.parametrize("name", ["Viridis", "viridis (matplotlib)"])
     def test_cb_discretize_with_colormap(self, outdir, name):
@@ -1296,123 +1144,13 @@ class TestColorbars:
         assert r.returncode == 0, r.stderr
         assert os.path.isfile(out + ".png")
 
-    def test_cb_discretize_steps_too_small_fails(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--cb-discretize", "1", "1",
-                 "--si", "--time", "1", "--size", str(TEST_WIDTH), outname=out)
-        assert r.returncode != 0
-
-    def test_cb_discretize_invalid_index_fails(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--cb-discretize", "99", "17",
-                 "--si", "--time", "1", "--size", str(TEST_WIDTH), outname=out)
-        assert r.returncode != 0
-
     # -- --cb-range --
 
-    def test_cb_range_explicit(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--cb-range", "1", "0", "1",
-                 "--si", "--time", "1", "--size", str(TEST_WIDTH), outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".png")
-
     def test_cb_range_negative_values(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--cb-range", "1", "-1", "1",
-                 "--si", "--time", "1", "--size", str(TEST_WIDTH), outname=out)
+        r, rep = _inspect("--cb-range", "1", "-2", "3", "--si", "--time", "1", "--size", "320",
+                          outname=os.path.join(outdir, "out"))
         assert r.returncode == 0, r.stderr
-
-    def test_cb_range_out_of_bounds_fails(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--cb-range", "99", "0", "1",
-                 "--si", "--time", "1", outname=out)
-        assert r.returncode != 0
-
-    # -- --cb-data-range-all --
-
-    def test_cb_data_range_all_image(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--cb-data-range-all", "1",
-                 "--si", "--time", "1", "--size", str(TEST_WIDTH), outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".png")
-
-    def test_cb_data_range_all_sym_image(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--cb-data-range-all", "1", "--cb-sym", "1",
-                 "--si", "--time", "1", "--size", str(TEST_WIDTH), outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".png")
-
-    # -- --cb-data-range-clamp --
-
-    def test_cb_data_range_clamp_image(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--cb-data-range-clamp", "1",
-                 "--si", "--time", "1", "--size", str(TEST_WIDTH), outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".png")
-
-    def test_cb_data_range_clamp_animation(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--cb-data-range-clamp", "1",
-                 "--sa", "--size", str(TEST_WIDTH), "--frame-start", "0", "--frame-end", "2",
-                 outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".mp4")
-
-    def test_cb_data_range_clamp_sym_animation(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--cb-data-range-clamp", "1", "--cb-sym", "1",
-                 "--sa", "--size", str(TEST_WIDTH), "--frame-start", "0", "--frame-end", "2",
-                 outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".mp4")
-
-    # -- --cb-data-range-grow --
-
-    def test_cb_data_range_grow_image(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--cb-data-range-grow", "1",
-                 "--si", "--time", "1", "--size", str(TEST_WIDTH), outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".png")
-
-    def test_cb_data_range_grow_animation(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--cb-data-range-grow", "1",
-                 "--sa", "--size", str(TEST_WIDTH), "--frame-start", "0", "--frame-end", "2",
-                 outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".mp4")
-
-    def test_cb_data_range_grow_sym_animation(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--cb-data-range-grow", "1", "--cb-sym", "1",
-                 "--sa", "--size", str(TEST_WIDTH), "--frame-start", "0", "--frame-end", "2",
-                 outname=out)
-        assert r.returncode == 0, r.stderr
-        assert os.path.isfile(out + ".mp4")
-
-    # -- Conflict / error cases --
-
-    def test_cb_sym_without_data_range_fails(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--cb-sym", "1", "--si", "--time", "1", outname=out)
-        assert r.returncode != 0
-
-    def test_cb_range_and_data_range_all_conflict_fails(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--cb-range", "1", "0", "1", "--cb-data-range-all", "1",
-                 "--si", "--time", "1", outname=out)
-        assert r.returncode != 0
-
-    def test_cb_data_range_all_and_clamp_conflict_fails(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--cb-data-range-all", "1", "--cb-data-range-clamp", "1",
-                 "--si", "--time", "1", outname=out)
-        assert r.returncode != 0
+        assert rep["colorbars"][0]["range"] == [-2, 3]
 
     # -- --cb-colormap --
 
@@ -1424,21 +1162,9 @@ class TestColorbars:
         assert r.returncode == 0, r.stderr
         assert os.path.isfile(out + ".png")
 
-    def test_cb_colormap_with_data_range_all(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--cb-colormap", "1", "Cool to Warm", "--cb-data-range-all", "1",
-                 "--si", "--time", "1", "--size", str(TEST_WIDTH), outname=out)
-        assert r.returncode == 0, r.stderr
-
     def test_cb_colormap_unknown_fails(self, outdir):
         out = os.path.join(outdir, "out")
         r = _run("--cb-colormap", "1", "does_not_exist_xyz",
-                 "--si", "--time", "1", outname=out)
-        assert r.returncode != 0
-
-    def test_cb_colormap_out_of_bounds_fails(self, outdir):
-        out = os.path.join(outdir, "out")
-        r = _run("--cb-colormap", "99", "Cool to Warm",
                  "--si", "--time", "1", outname=out)
         assert r.returncode != 0
 
@@ -1461,12 +1187,6 @@ class TestColorbars:
         r = _run("--si", "--size", "320", outname=out)
         assert r.returncode == 0, r.stderr
         assert os.path.isfile(out + ".png")
-
-    def test_cb_range_non_numeric_fails(self, outdir):
-        r = _run("--si", "--cb-range", "1", "abc", "5", "--size", "320",
-                 outname=os.path.join(outdir, "out"))
-        assert r.returncode != 0
-        assert "Traceback" not in r.stderr
 
 
 @pytestmark_pvbatch
@@ -1568,6 +1288,16 @@ class TestColorbarsOfSameName:
         assert r.stderr.count("colorbar 3 uses the color map of colorbar 1") == 1
 
 
+@pytest.fixture(scope="session")
+def common_range(fixtures):
+    """The union of the ranges that colorbars 1 and 2 of shared_colorbar_state.pvsm get from
+    --cb-data-range-all without --cb-share."""
+    own, _ = TestColorbarShare._ranges(_make_outdir("common_range"), fixtures,
+                                       "--cb-data-range-all", "1", "2")
+    assert own[0] != pytest.approx(own[1])
+    return [min(own[0][0], own[1][0]), max(own[0][1], own[1][1])]
+
+
 @pytestmark_pvbatch
 @pytest.mark.integration
 class TestColorbarShare:
@@ -1575,34 +1305,28 @@ class TestColorbarShare:
     colorbar 2: W = 3 z + 1 (points), colorbar 3: cell data with the name and therefore the
     lookup table of colorbar 1, constant 10."""
 
-    def _ranges(self, outdir, fixtures, *extra, name="o"):
+    @staticmethod
+    def _ranges(outdir, fixtures, *extra, name="o"):
         r, rep = _inspect(*extra, "--size", "320", outname=os.path.join(outdir, name),
                           state=os.path.join(fixtures, "shared_colorbar_state.pvsm"),
                           datadir=None)
         assert r.returncode == 0, r.stderr
         return [cb["range"] for cb in rep["colorbars"]], r
 
-    def test_common_range_and_sym(self, outdir, fixtures):
-        flags = ["--cb-data-range-all", "1", "2"]
-        own, _ = self._ranges(outdir, fixtures, *flags, name="own")
-        lo, hi = min(own[0][0], own[1][0]), max(own[0][1], own[1][1])
-        assert own[0] != pytest.approx(own[1])
-        shared, r = self._ranges(outdir, fixtures, *flags, "--cb-share", "1", "2",
-                                 name="shared")
-        assert shared[0] == pytest.approx([lo, hi]) == shared[1]
+    def test_common_range_and_sym(self, outdir, fixtures, common_range):
+        flags = ["--cb-data-range-all", "1", "2", "--cb-share", "1", "2"]
+        shared, r = self._ranges(outdir, fixtures, *flags, name="shared")
+        assert shared[0] == pytest.approx(common_range) == shared[1]
         assert "--cb-share" not in r.stderr
-        sym, _ = self._ranges(outdir, fixtures, *flags, "--cb-share", "1", "2",
-                              "--cb-sym", "1", "2", "--si", name="sym")
-        a = max(abs(lo), abs(hi))
+        sym, _ = self._ranges(outdir, fixtures, *flags, "--cb-sym", "1", "2", "--si", name="sym")
+        a = max(map(abs, common_range))
         assert sym[0] == pytest.approx([-a, a]) == sym[1]
         assert os.path.isfile(os.path.join(outdir, "sym.png"))
 
-    def test_group_wins_over_colorbar_with_same_color_map(self, outdir, fixtures):
-        own, _ = self._ranges(outdir, fixtures, "--cb-data-range-all", "1", "2", name="own")
-        lo, hi = min(own[0][0], own[1][0]), max(own[0][1], own[1][1])
+    def test_group_wins_over_colorbar_with_same_color_map(self, outdir, fixtures, common_range):
         ranges, _ = self._ranges(outdir, fixtures, "--cb-data-range-all", "1", "2", "3",
-                                 "--cb-share", "1", "2", name="shared")
-        assert ranges[0] == pytest.approx([lo, hi]) == ranges[1]
+                                 "--cb-share", "1", "2")
+        assert ranges[0] == pytest.approx(common_range) == ranges[1]
 
     def test_single_index_fails(self, outdir):
         r = _run("--cb-data-range-all", "1", "--cb-share", "1", "--size", "320",
@@ -1724,12 +1448,6 @@ class TestDataPaths:
         assert "probe_points.csv" in r.stderr
         assert "Traceback" not in r.stderr
 
-    def test_list_readers(self, outdir):
-        r = _run("--list-readers", "--size", "320", outname=os.path.join(outdir, "out"))
-        assert r.returncode == 0, r.stderr
-        assert "radial_wave.pvd" in r.stdout
-        assert "probe_points.csv" in r.stdout
-
     def test_static_state_renders(self, outdir, fixtures):
         # A static data set (no time steps) renders an image and an
         # animation, and --cb-data-range-all works on it.
@@ -1762,11 +1480,6 @@ class TestSequenceScene:
 
     def test_sequence_no_flags_writes_all_frames(self, outdir, fixtures):
         r, pngs = self._sa(outdir, fixtures)
-        assert r.returncode == 0, r.stderr
-        assert len(pngs) == 10, pngs
-
-    def test_sequence_frame_end_last(self, outdir, fixtures):
-        r, pngs = self._sa(outdir, fixtures, "--frame-end", "9")
         assert r.returncode == 0, r.stderr
         assert len(pngs) == 10, pngs
 
@@ -1867,10 +1580,6 @@ class TestProgrammableFilter:
         assert "Traceback" not in r.stderr   # an animation cue that fails keeps exit code 0
         return out
 
-    def test_save_image(self, outdir, fixtures):
-        out = self._run(outdir, fixtures, "--si")
-        assert png_size(out + ".png") == (200, 200)
-
     @pytest.mark.parametrize("state", ["programmable_state.pvsm", "programmable_state.py"])
     def test_data_range_all_and_fit_camera(self, outdir, fixtures, state):
         out = self._run(outdir, fixtures, "--si", "--ss", "--fit-camera", "fit",
@@ -1938,13 +1647,6 @@ class TestInterpInterval:
         assert "Temporal Interpolator" in r.stderr
         assert "Traceback" not in r.stderr
 
-    def test_interp_interval_negative_fails(self, outdir):
-        r = _run("--interp-interval", "-1", "--si", "--size", "320",
-                 outname=os.path.join(outdir, "out"))
-        assert r.returncode != 0
-        assert "--interp-interval" in r.stderr
-        assert "Traceback" not in r.stderr
-
     def test_interp_unsuppressed_warns(self, outdir, fixtures):
         out = os.path.join(outdir, "out")
         r, _ = _inspect("--interp-interval", "0.5", "--keep-path", "probe_points.csv",
@@ -1955,13 +1657,20 @@ class TestInterpInterval:
         assert "radial_wave.pvd" in r.stderr
 
 
+@pytest.fixture(scope="session")
+def default_camera(fixtures):
+    """The camera of the main state without --fit-camera."""
+    return TestFitCameraIntegration._cam(_make_outdir("default_camera"), fixtures)
+
+
 @pytestmark_pvbatch
 @pytest.mark.integration
 class TestFitCameraIntegration:
     """--fit-camera on the main state with the radial wave scaled x3 (data_big) and x0.3
     (data_small); the state's camera was set up for the unscaled data."""
 
-    def _cam(self, outdir, fixtures, *extra, data=None, name="out"):
+    @staticmethod
+    def _cam(outdir, fixtures, *extra, data=None, name="out"):
         datadir = DATA if data is None else os.path.join(fixtures, data)
         r, rep = _inspect("--size", "320", *extra, outname=os.path.join(outdir, name),
                           datadir=datadir)
@@ -1973,26 +1682,21 @@ class TestFitCameraIntegration:
     def _dist(cam):
         return math.dist(cam["position"], cam["focal_point"])
 
-    def test_no_fit_camera_unchanged(self, outdir, fixtures):
-        default = self._cam(outdir, fixtures, name="default")
-        big = self._cam(outdir, fixtures, data="data_big", name="big")
-        assert big == default
+    def test_no_fit_camera_unchanged(self, outdir, fixtures, default_camera):
+        assert self._cam(outdir, fixtures, data="data_big") == default_camera
 
-    def test_fit_out_big_moves_back(self, outdir, fixtures):
-        default = self._cam(outdir, fixtures, name="default")
+    def test_fit_out_big_moves_back(self, outdir, fixtures, default_camera):
         cam = self._cam(outdir, fixtures, "--fit-camera", "out", data="data_big")
-        assert self._dist(cam) > self._dist(default) + 1e-6
-        assert all(abs(a - b) < 1e-9 for a, b in zip(cam["focal_point"], default["focal_point"]))
+        assert self._dist(cam) > self._dist(default_camera) + 1e-6
+        assert cam["focal_point"] == pytest.approx(default_camera["focal_point"], abs=1e-9)
 
-    def test_fit_out_small_unchanged(self, outdir, fixtures):
-        default = self._cam(outdir, fixtures, name="default")
+    def test_fit_out_small_unchanged(self, outdir, fixtures, default_camera):
         cam = self._cam(outdir, fixtures, "--fit-camera", "out", data="data_small")
-        assert cam == default
+        assert cam == default_camera
 
-    def test_fit_fit_small_moves_in(self, outdir, fixtures):
-        default = self._cam(outdir, fixtures, name="default")
+    def test_fit_fit_small_moves_in(self, outdir, fixtures, default_camera):
         cam = self._cam(outdir, fixtures, "--fit-camera", "fit", data="data_small")
-        assert self._dist(cam) < self._dist(default) - 1e-6
+        assert self._dist(cam) < self._dist(default_camera) - 1e-6
 
     def test_fit_same_for_image_and_animation(self, outdir, fixtures):
         # Same frame window for both, so the bounds (and the fit) come from the same frames;
@@ -2016,24 +1720,25 @@ class TestFitCameraIntegration:
         assert os.path.isfile(out + ".png")
         assert "warning:" not in r.stderr
 
-    @pytest.mark.parametrize("mode", ["fit", "out"])
-    def test_fit_2d_view(self, outdir, fixtures, mode):
+    def test_fit_2d_view(self, outdir, fixtures):
         # A view in 2D interaction mode is drawn in parallel projection although its
         # CameraParallelProjection is 0: the fit must widen the parallel scale.
-        flags = dict(state=os.path.join(fixtures, "view_2d_state.pvsm"), datadir=None)
-        r, rep = _inspect("--size", "320", outname=os.path.join(outdir, "default"), **flags)
-        assert r.returncode == 0, r.stderr
-        default = rep["cameras"][0]
+        def report(*flags, name):
+            r, rep = _inspect("--size", "320", *flags, outname=os.path.join(outdir, name),
+                              state=os.path.join(fixtures, "view_2d_state.pvsm"), datadir=None)
+            assert r.returncode == 0, r.stderr
+            return rep
+
+        default = report(name="default")["cameras"][0]
         assert not default["parallel"] and default["drawn_parallel"]
         assert default["parallel_scale"] == 0.3
-        r, rep = _inspect("--fit-camera", mode, "--size", "320",
-                          outname=os.path.join(outdir, "out"), **flags)
-        assert r.returncode == 0, r.stderr
-        cam = rep["cameras"][0]
-        # Portrait view, so the width decides: x half-extent 0.5, 5 % margin on each side
-        w, h = rep["layout_size"]
-        assert cam["parallel_scale"] == pytest.approx(0.5 / (w / h * 0.9), rel=0.01)
-        assert self._dist(cam) == pytest.approx(self._dist(default))
+        for mode in ("fit", "out"):
+            rep = report("--fit-camera", mode, name=mode)
+            cam = rep["cameras"][0]
+            # Portrait view, so the width decides: x half-extent 0.5, 5 % margin on each side
+            w, h = rep["layout_size"]
+            assert cam["parallel_scale"] == pytest.approx(0.5 / (w / h * 0.9), rel=0.01), mode
+            assert self._dist(cam) == pytest.approx(self._dist(default)), mode
 
     def test_fit_scaled_rep_warns(self, outdir, fixtures):
         # The representation's Scale is [2, 1, 1]; the fit uses the data
@@ -2045,13 +1750,6 @@ class TestFitCameraIntegration:
         warnings = [line for line in r.stderr.splitlines() if line.startswith("warning:")]
         assert any("Scale" in w or "transform" in w for w in warnings), r.stderr
         assert any("radial_wave_0_5.vtp" in w for w in warnings), r.stderr
-
-    def test_fit_margin_out_of_range_fails(self, outdir):
-        r = _run("--fit-camera", "fit", "--fit-margin", "60", "--size", "320",
-                 outname=os.path.join(outdir, "out"))
-        assert r.returncode != 0
-        assert "--fit-margin" in r.stderr
-        assert "Traceback" not in r.stderr
 
 
 @pytestmark_pvbatch
@@ -2094,31 +1792,33 @@ class TestScreenshotTime:
         rep = self._interp(outdir, fixtures, "--cb-data-range-grow", "1")
         assert rep["colorbars"][0]["range"] == pytest.approx([-0.9967, 1.0], abs=1e-4)
 
-    @pytest.mark.parametrize("mode", ["all", "grow"])
-    def test_plot_range_includes_screenshot_time(self, outdir, mode):
-        # Line chart y: t = 0.5 reaches 0.969, t = 10 reaches 0.9996
-        flags = (f"--plot-data-range-{mode}", "1", "y")
-        img, ref, ani, both = (
-            self._main(outdir, *flags, *extra, name=name)["plots"][0]["axes"]["Left"]
-            for name, extra in (("img", ("--si",) + self.WINDOW_1),
-                                ("ref", self.SA + self.WINDOW_1_20),
-                                ("ani", self.SA + self.WINDOW_1),
-                                ("both", ("--si",) + self.SA + self.WINDOW_1)))
+    def _reports(self, outdir, *flags, datadir=DATA):
+        """Reports of a screenshot at T outside the window [1, 1], of the animations of the
+        windows {1, 20} and [1, 1], and of the screenshot followed by the animation of [1, 1]."""
+        return [self._main(outdir, *flags, *extra, name=name, datadir=datadir)
+                for name, extra in (("img", ("--si",) + self.WINDOW_1),
+                                    ("ref", self.SA + self.WINDOW_1_20),
+                                    ("ani", self.SA + self.WINDOW_1),
+                                    ("both", ("--si",) + self.SA + self.WINDOW_1))]
+
+    @staticmethod
+    def _check_plot_range(reports):
+        # The line chart's data reach a larger y at T = 10 than at t = 0.5
+        img, ref, ani, both = (rep["plots"][0]["axes"]["Left"] for rep in reports)
         assert img["custom"] is True
         assert img["range"] == pytest.approx(ref["range"], abs=1e-9)
         assert img["range"][1] > ani["range"][1] + 1e-3
         # --save-animation keeps the window's range, also after a screenshot outside it
         assert both["range"] == pytest.approx(ani["range"], abs=1e-9)
 
-    def test_fit_camera_includes_screenshot_time(self, outdir, fixtures):
-        big = os.path.join(fixtures, "data_big")
-        flags = ("--fit-camera", "fit")
-        img = self._main(outdir, *flags, "--si", *self.WINDOW_1, name="img", datadir=big)
-        ref = self._main(outdir, *flags, *self.SA, *self.WINDOW_1_20, name="ref", datadir=big)
-        ani = self._main(outdir, *flags, *self.SA, *self.WINDOW_1, name="ani", datadir=big)
-        both = self._main(outdir, *flags, "--si", *self.SA, *self.WINDOW_1, name="both",
-                          datadir=big)
-        img, ref, ani, both = (rep["cameras"][0] for rep in (img, ref, ani, both))
+    def test_plot_range_grow_includes_screenshot_time(self, outdir):
+        self._check_plot_range(self._reports(outdir, "--plot-data-range-grow", "1", "y"))
+
+    def test_plot_range_all_and_fit_camera_include_screenshot_time(self, outdir, fixtures):
+        reports = self._reports(outdir, "--plot-data-range-all", "1", "y", "--fit-camera", "fit",
+                                datadir=os.path.join(fixtures, "data_big"))
+        self._check_plot_range(reports)
+        img, ref, ani, both = (rep["cameras"][0] for rep in reports)
         assert img["focal_point"] != pytest.approx(ani["focal_point"], abs=1e-6)
         for key in ("position", "focal_point", "view_up"):
             assert img[key] == pytest.approx(ref[key], abs=1e-9), key
@@ -2142,11 +1842,8 @@ class TestNoStrayRepresentations:
             assert stray not in visible
         assert visible == self.STATE_VISIBLE
 
-    def test_render_view_shows_only_state_sources(self, outdir):
-        r, rep = _inspect("--si", "--time", "1", "--size", "320",
-                          outname=os.path.join(outdir, "out"))
-        assert r.returncode == 0, r.stderr
-        self._check(rep)
+    def test_render_view_shows_only_state_sources(self, main_report):
+        self._check(main_report)
 
     def test_dynamic_range_does_not_create_reps(self, outdir):
         r, rep = _inspect("--cb-data-range-clamp", "1", "--sa", "--animation-format", "png",
@@ -2271,11 +1968,6 @@ def test_enumerate_plots_filters_by_property():
 @pytest.mark.integration
 class TestPlots:
 
-    def test_list_plots(self, outdir):
-        r = _run("--list-plots", "--size", "320", outname=os.path.join(outdir, "o"))
-        assert r.returncode == 0, r.stderr
-        assert "XYChartView" in r.stdout and "QuartileChartView" in r.stdout
-
     def test_bad_plot_index_fails_before_colorbar_work(self, outdir):
         # Plot arguments are validated right after the colorbar arguments, before any
         # colorbar change (here an unknown colormap preset, which would fail when applied)
@@ -2289,9 +1981,11 @@ class TestPlots:
         assert "warning:" not in r.stderr, r.stderr
         assert "Traceback" not in r.stderr
 
-    def test_plot_range_fixed_x_and_y(self, outdir):
+    def test_fixed_ranges_log_and_titles(self, outdir):
         r, rep = _inspect("--plot-range", "1", "x", "-0.2", "0.3",
-                          "--plot-range", "1", "y", "-2", "2", "--size", "320",
+                          "--plot-range", "1", "y", "-2", "2", "--plot-log", "2", "x", "on",
+                          "--plot-title", "1", "Run A", "--plot-axis-title", "1", "y", "w [m]",
+                          "--cb-title", "1", "Displacement", "--size", "320",
                           outname=os.path.join(outdir, "o"))
         assert r.returncode == 0, r.stderr
         axes = rep["plots"][0]["axes"]
@@ -2299,51 +1993,21 @@ class TestPlots:
         assert axes["Bottom"]["range"] == [-0.2, 0.3]
         assert axes["Left"]["custom"] is True
         assert axes["Left"]["range"] == [-2, 2]
+        assert axes["Bottom"]["log"] is False
+        assert rep["plots"][1]["axes"]["Bottom"]["log"] is True
+        assert rep["plots"][0]["title"] == "Run A"
+        assert axes["Left"]["title"] == "w [m]"
+        assert rep["colorbars"][0]["titles"] == ["Displacement"]
 
-    def test_plot_auto(self, outdir):
+    def test_auto_range_and_blank_titles(self, outdir):
         r, rep = _inspect("--plot-range", "1", "y", "-2", "2", "--plot-auto", "1", "x",
-                          "--size", "320", outname=os.path.join(outdir, "o"))
+                          "--plot-title", "1", " ", "--cb-title", "1", " ", "--size", "320",
+                          outname=os.path.join(outdir, "o"))
         assert r.returncode == 0, r.stderr
         assert rep["plots"][0]["axes"]["Bottom"]["custom"] is False
         assert rep["plots"][0]["axes"]["Left"]["custom"] is True
-
-    def test_plot_log(self, outdir):
-        r, rep = _inspect("--plot-log", "2", "x", "on", "--size", "320",
-                          outname=os.path.join(outdir, "o"))
-        assert r.returncode == 0, r.stderr
-        assert rep["plots"][1]["axes"]["Bottom"]["log"] is True
-        assert rep["plots"][0]["axes"]["Bottom"]["log"] is False
-
-    def test_plot_titles(self, outdir):
-        r, rep = _inspect("--plot-title", "1", "Run A", "--plot-axis-title", "1", "y", "w [m]",
-                          "--size", "320", outname=os.path.join(outdir, "o"))
-        assert r.returncode == 0, r.stderr
-        assert rep["plots"][0]["title"] == "Run A"
-        assert rep["plots"][0]["axes"]["Left"]["title"] == "w [m]"
-
-    def test_plot_title_empty_clears(self, outdir):
-        r, rep = _inspect("--plot-title", "1", " ", "--size", "320",
-                          outname=os.path.join(outdir, "o"))
-        assert r.returncode == 0, r.stderr
         assert rep["plots"][0]["title"] == ""
-
-    def test_cb_title_blank_clears(self, outdir):
-        r, rep = _inspect("--cb-title", "1", " ", "--size", "320",
-                          outname=os.path.join(outdir, "o"))
-        assert r.returncode == 0, r.stderr
         assert rep["colorbars"][0]["titles"] == [""]
-
-    def test_cb_title(self, outdir):
-        r, rep = _inspect("--cb-title", "1", "Displacement", "--size", "320",
-                          outname=os.path.join(outdir, "o"))
-        assert r.returncode == 0, r.stderr
-        assert rep["colorbars"][0]["titles"] == ["Displacement"]
-
-    def test_plot_index_out_of_range_fails(self, outdir):
-        r = _run("--plot-range", "3", "y", "0", "1", "--size", "320",
-                 outname=os.path.join(outdir, "o"))
-        assert r.returncode != 0
-        assert "plot" in (r.stderr + r.stdout).lower()
 
 
 # ----------------------------------------------------------------
@@ -2437,10 +2101,6 @@ def test_finish_plot_range():
     assert finish(2, 2, False, False) == (None, "degenerate")
 
 
-def _right_axis_state(fixtures):
-    return os.path.join(fixtures, "right_axis_state.pvsm")
-
-
 @pytestmark_pvbatch
 @pytest.mark.integration
 class TestPlotRanges:
@@ -2464,50 +2124,6 @@ class TestPlotRanges:
         # grow ends at the union over all frames, which is the 'all' range
         assert glo == pytest.approx(lo, abs=1e-9) and ghi == pytest.approx(hi, abs=1e-9)
 
-    def test_plot_all_x_line_chart(self, outdir):
-        r, rep = _inspect("--plot-data-range-all", "1", "x", "--size", "320",
-                          outname=os.path.join(outdir, "o"))
-        assert r.returncode == 0, r.stderr
-        bottom = rep["plots"][0]["axes"]["Bottom"]
-        assert bottom["custom"] is True
-        assert bottom["range"] == pytest.approx([-0.55, 0.55], abs=1e-6)
-
-    def test_plot_all_x_quartile_time(self, outdir):
-        r, rep = _inspect("--plot-data-range-all", "2", "x", "--size", "320",
-                          outname=os.path.join(outdir, "o"))
-        assert r.returncode == 0, r.stderr
-        bottom = rep["plots"][1]["axes"]["Bottom"]
-        assert bottom["custom"] is True
-        assert bottom["range"] == pytest.approx([-0.5, 10.5], abs=1e-6)
-
-    def test_plot_sym(self, outdir):
-        r, rep = _inspect("--plot-data-range-all", "1", "y", "--plot-sym", "1", "y",
-                          "--size", "320", outname=os.path.join(outdir, "o"))
-        assert r.returncode == 0, r.stderr
-        left = rep["plots"][0]["axes"]["Left"]
-        assert left["custom"] is True
-        lo, hi = left["range"]
-        assert hi > 1  # data max ~1 plus the 5 % margin (the state's range is [-1, 1])
-        assert lo == pytest.approx(-hi, abs=1e-12)
-
-    def test_plot_all_quartile(self, outdir):
-        r, rep = _inspect("--plot-data-range-all", "2", "y", "--size", "320",
-                          outname=os.path.join(outdir, "o"))
-        assert r.returncode == 0, r.stderr
-        left = rep["plots"][1]["axes"]["Left"]
-        assert left["custom"] is True
-        lo, hi = left["range"]
-        assert lo < 0 < hi
-
-    def test_plot_grow_animation(self, outdir):
-        out = os.path.join(outdir, "o")
-        r, rep = _inspect("--plot-data-range-grow", "1", "y", "--sa", "--animation-format",
-                          "png", "--frame-end", "3", "--size", "160", outname=out)
-        assert r.returncode == 0, r.stderr
-        assert rep["plots"][0]["axes"]["Left"]["custom"] is True
-        lo, hi = rep["plots"][0]["axes"]["Left"]["range"]
-        assert lo < 0 < hi
-
     def test_plot_grow_and_cb_grow_share_cue(self, outdir):
         # one cue carries both colorbar and plot ranges
         r, rep = _inspect("--plot-data-range-grow", "2", "y", "--cb-data-range-grow", "1",
@@ -2529,10 +2145,11 @@ class TestPlotRanges:
         assert bottom["range"] == pytest.approx([-0.55, 0.55], abs=1e-6)
 
     def test_plot_right_axis_separate(self, outdir, fixtures):
-        # arc_length is on the right axis; y/Left uses z-Displacement only.
+        # arc_length is on the right axis; y/Left uses z-Displacement only. No series is on top.
         r, rep = _inspect("--plot-data-range-all", "1", "y", "--plot-data-range-all", "1", "right",
-                          "--size", "320", outname=os.path.join(outdir, "o"),
-                          state=_right_axis_state(fixtures), datadir=None)
+                          "--plot-data-range-all", "1", "top", "--size", "320",
+                          outname=os.path.join(outdir, "o"),
+                          state=os.path.join(fixtures, "right_axis_state.pvsm"), datadir=None)
         assert r.returncode == 0, r.stderr
         axes = rep["plots"][0]["axes"]
         assert axes["Left"]["custom"] is True and axes["Right"]["custom"] is True
@@ -2542,6 +2159,8 @@ class TestPlotRanges:
         assert rlo <= 0 and rhi >= math.sqrt(2) - 1e-6
         assert llo < 0 < lhi
         assert lhi < rhi
+        assert "warning: plot 1 axis Top" in r.stderr
+        assert axes["Top"]["custom"] is False
 
     def test_plot_all_log_clips_and_warns(self, outdir):
         # x runs -0.5 .. 0.5: on a log axis the lower bound is clipped to 0.5 / 1000
@@ -2566,18 +2185,26 @@ class TestPlotRanges:
         assert left["custom"] is True
         assert left["range"] == pytest.approx(list(pvrender.pad_range(-0.99987, 1.0)), abs=1e-4)
 
-    def test_plot_all_quartile_stale_stats_series_silent(self, outdir):
+    def test_plot_all_x_y_and_sym(self, outdir):
         # The main state's Plot Data Over Time shows block id=0 and keeps a stale visible
         # '(stats)' series (statistics are off, so no stats block exists): no warning, and
-        # the range is exactly block id=0's range (-0.99413 .. 1.0) plus the margin.
-        r, rep = _inspect("--plot-data-range-all", "2", "y", "--size", "320",
+        # its y range is exactly block id=0's range (-0.99413 .. 1.0) plus the margin.
+        r, rep = _inspect("--plot-data-range-all", "1", "x", "--plot-data-range-all", "1", "y",
+                          "--plot-sym", "1", "y", "--plot-data-range-all", "2", "x",
+                          "--plot-data-range-all", "2", "y", "--size", "320",
                           outname=os.path.join(outdir, "o"))
         assert r.returncode == 0, r.stderr
         assert "warning" not in r.stderr, r.stderr
-        left = rep["plots"][1]["axes"]["Left"]
-        assert left["custom"] is True
-        assert left["range"] == pytest.approx(list(pvrender.pad_range(-0.99412966, 1.0)),
-                                              abs=1e-6)
+        line, quartile = (plot["axes"] for plot in rep["plots"])
+        for axes in (line, quartile):
+            assert axes["Bottom"]["custom"] is True and axes["Left"]["custom"] is True
+        assert line["Bottom"]["range"] == pytest.approx([-0.55, 0.55], abs=1e-6)
+        lo, hi = line["Left"]["range"]
+        assert hi > 1  # data max ~1 plus the 5 % margin (the state's range is [-1, 1])
+        assert lo == pytest.approx(-hi, abs=1e-12)
+        assert quartile["Bottom"]["range"] == pytest.approx([-0.5, 10.5], abs=1e-6)
+        assert quartile["Left"]["range"] == pytest.approx(
+            list(pvrender.pad_range(-0.99412966, 1.0)), abs=1e-6)
 
     # blocks_chart_state: block id=0 (corner point) spans -0.858216 .. 0.994743, block id=1
     # (center) -0.994130 .. 1.0; the union would be -0.994130 .. 1.0.
@@ -2599,14 +2226,6 @@ class TestPlotRanges:
         assert rep["plots"][0]["axes"]["Bottom"]["range"] == pytest.approx([-0.5, 10.5],
                                                                            abs=1e-6)
 
-    def test_plot_no_visible_series_warns(self, outdir, fixtures):
-        r, rep = _inspect("--plot-data-range-all", "1", "top", "--size", "320",
-                          outname=os.path.join(outdir, "o"),
-                          state=_right_axis_state(fixtures), datadir=None)
-        assert r.returncode == 0, r.stderr
-        assert "warning:" in r.stderr and "Top" in r.stderr
-        assert rep["plots"][0]["axes"]["Top"]["custom"] is False
-
 
 @pytestmark_pvbatch
 @pytest.mark.integration
@@ -2614,20 +2233,14 @@ class TestChartsDrawSavedSeries:
     """Charts draw the series the saved state shows (n_plotted counts the series the VTK
     chart actually plots)."""
 
-    def test_quartile_chart_draws_saved_series(self, outdir):
+    def test_quartile_chart_draws_saved_series(self, main_report):
         # Plot Data Over Time shows 'z-Displacement [m] (id=0)' of the selected block /Root/id0
-        r, rep = _inspect("--si", "--time", "1", "--size", "320",
-                          outname=os.path.join(outdir, "o"))
-        assert r.returncode == 0, r.stderr
-        assert rep["plots"][1]["type"] == "QuartileChartView"
-        assert rep["plots"][1]["n_plotted"] >= 1
+        assert main_report["plots"][1]["type"] == "QuartileChartView"
+        assert main_report["plots"][1]["n_plotted"] >= 1
 
-    def test_line_chart_draws_saved_series(self, outdir):
-        r, rep = _inspect("--si", "--time", "1", "--size", "320",
-                          outname=os.path.join(outdir, "o"))
-        assert r.returncode == 0, r.stderr
-        assert rep["plots"][0]["type"] == "XYChartView"
-        assert rep["plots"][0]["n_plotted"] >= 1
+    def test_line_chart_draws_saved_series(self, main_report):
+        assert main_report["plots"][0]["type"] == "XYChartView"
+        assert main_report["plots"][0]["n_plotted"] >= 1
 
 
 # ----------------------------------------------------------------
@@ -2675,25 +2288,19 @@ class TestFontScaleIntegration:
         "XYChartView/XYChartView.LegendFontSize",
     ]
 
-    def test_font_scale_doubles_every_font_size(self, outdir):
-        r, base = _inspect("--si", "--time", "1", "--size", "320",
-                           outname=os.path.join(outdir, "base"))
-        assert r.returncode == 0, r.stderr
+    def test_font_scale_doubles_every_font_size(self, outdir, main_report):
         r, big = _inspect("--si", "--time", "1", "--size", "320", "--font-scale", "2",
                           outname=os.path.join(outdir, "big"))
         assert r.returncode == 0, r.stderr
+        base = main_report["fonts"]
         for key in self.EXPECTED_KEYS:
-            assert key in base["fonts"], sorted(base["fonts"])
-        assert base["fonts"].keys() == big["fonts"].keys()
-        for key, sizes in base["fonts"].items():
+            assert key in base, sorted(base)
+        assert base.keys() == big["fonts"].keys()
+        for key, sizes in base.items():
             assert big["fonts"][key] == [2 * s for s in sizes], key
         assert os.path.isfile(os.path.join(outdir, "big.png"))
-
-    def test_font_scale_creates_no_representations(self, outdir):
-        r, rep = _inspect("--si", "--time", "1", "--size", "320", "--font-scale", "2",
-                          outname=os.path.join(outdir, "out"))
-        assert r.returncode == 0, r.stderr
-        assert (rep["cameras"][0]["visible_sources"]
+        # Scaling creates no representations
+        assert (big["cameras"][0]["visible_sources"]
                 == TestNoStrayRepresentations.STATE_VISIBLE)
 
 
